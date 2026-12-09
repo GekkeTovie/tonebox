@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 8;
+pub const HELPER_VERSION: u32 = 9;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -184,6 +184,8 @@ pub enum Cmd {
     Collect,
     /// Read Spotify's play history (the queue panel's "Recently played").
     Recent,
+    /// The lyrics of the song that plays, from Spotify's own lyrics service.
+    Lyrics,
     /// Run the person's own script in the engine (again after every reconnect), or stop it (None).
     UserScript(Option<String>),
     /// A script's menu item or button was used: its id and the song (or nothing).
@@ -221,6 +223,8 @@ pub enum Evt {
     /// asked for, the ones already there).
     AlreadyAdded(String, Vec<String>, Vec<String>),
     Notice(String),
+    /// What Spotify answered about the lyrics of the song that plays.
+    Lyrics(Result<crate::lyrics::Lyrics, String>),
 }
 
 pub struct Bridge {
@@ -389,6 +393,10 @@ impl Worker {
             Cmd::Recent => {
                 let list: Vec<Track> = serde_json::from_value(self.call("recent()")?).unwrap_or_default();
                 self.emit(Evt::Recent(list));
+            }
+            Cmd::Lyrics => {
+                let r = self.call("lyrics()").and_then(|v| serde_json::from_value::<crate::lyrics::Lyrics>(v).map_err(|e| e.to_string()));
+                self.emit(Evt::Lyrics(r));
             }
             Cmd::Library => {
                 let lib: Vec<Card> = serde_json::from_value(self.call("library()")?).unwrap_or_default();

@@ -183,6 +183,7 @@ enum Route {
     Spicetify,
     Customize,
     Report,
+    Lyrics,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -313,6 +314,10 @@ pub struct TonApp {
     update_setup_launched: bool,
     /// The built-in log reporter: the one Logs button in the window (see report_ui.rs).
     report: crate::report_ui::ReportState,
+    /// What Spotify last said about the lyrics of the song that plays, if anything was asked.
+    lyrics: Option<Result<crate::lyrics::Lyrics, String>>,
+    /// The song that answer belongs to, so a new song asks again.
+    lyrics_for: String,
     /// The download links the Marketplace remembers, read from Spotify's own page.
     mp_urls: Arc<Mutex<Option<BTreeMap<String, String>>>>,
     /// Whether that list was asked for since the last change.
@@ -425,6 +430,8 @@ impl TonApp {
             update_download: None,
             update_setup_launched: false,
             report: crate::report_ui::ReportState::new(),
+            lyrics: None,
+            lyrics_for: String::new(),
             mp_urls: Arc::new(Mutex::new(None)),
             mp_asked: false,
             ext_busy: Arc::new(AtomicBool::new(false)),
@@ -464,7 +471,7 @@ impl TonApp {
             }
             app.queue = c.queue;
         }
-        // Optional start page: --open <spotify uri> or --page spicetify|search|customize|report.
+        // Optional start page: --open <spotify uri> or --page spicetify|search|customize|report|lyrics.
         let args: Vec<String> = std::env::args().collect();
         if let Some(u) = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)) {
             app.route = Route::Open(u.clone());
@@ -476,6 +483,7 @@ impl TonApp {
             Some("search") => app.route = Route::Search,
             Some("customize") => app.route = Route::Customize,
             Some("report") | Some("logs") => app.route = Route::Report,
+            Some("lyrics") => app.route = Route::Lyrics,
             _ => {}
         }
         app.apply_theme(&cc.egui_ctx);
@@ -1079,6 +1087,14 @@ impl TonApp {
                     self.script_status = Some(r);
                 }
                 Evt::Notice(n) => self.notify(n),
+                Evt::Lyrics(r) => {
+                    match &r {
+                        Ok(l) if l.has_lines() => crate::logger::info(&format!("lyrics: {} lines for {}", l.lines.len(), l.name)),
+                        Ok(l) => crate::logger::info(&format!("lyrics: none ({}) for {}", l.why, l.name)),
+                        Err(e) => crate::logger::error(&format!("lyrics failed: {e}")),
+                    }
+                    self.lyrics = Some(r);
+                }
             }
         }
         self.images.pump(ctx);
@@ -1509,6 +1525,15 @@ impl TonApp {
                     }
                 });
             }
+            // Lyrics: only while Spotify can show them, through a lyrics extension or Premium.
+            let can_show_lyrics = crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product)));
+            if can_show_lyrics {
+                let mic_resp = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
+                    .on_hover_text("Lyrics of the song that plays");
+                if mic_resp.clicked() {
+                    self.read_lyrics();
+                }
+            }
             // The one way in to the logs: the bug icon from Craft Anything's reporter.
             let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Send logs as a GitHub Issue");
@@ -1698,10 +1723,82 @@ impl TonApp {
     }
 
     // ---------------------------------------------------------------- main view
+    /// Opens the lyrics page and asks Spotify for the lyrics of the song that plays right now.
+    fn read_lyrics(&mut self) {
+        self.lyrics = None;
+        self.lyrics_for = self.state.uri.clone();
+        self.go(Route::Lyrics);
+        if self.conn == Conn::Connected {
+            self.bridge.send(Cmd::Lyrics);
+        } else {
+            self.lyrics = Some(Err("Spotify is not running, so there are no lyrics to read.".into()));
+        }
+    }
+
+    fn lyrics_page(&mut self, ui: &mut Ui) {
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let accent = self.c("accent");
+        // Nothing asked yet, or the song changed while this page is open: ask again.
+        if self.conn == Conn::Connected && self.lyrics_for.is_empty() {
+            self.read_lyrics();
+        } else if self.conn == Conn::Connected && self.lyrics.is_some() && self.state.uri != self.lyrics_for {
+            self.read_lyrics();
+        }
+        self.header_gradient(ui, accent, 220.0);
+        egui::ScrollArea::vertical().id_salt("lyrics").auto_shrink([false, false]).show(ui, |ui| {
+            let pad = content_pad(ui.available_width());
+            ui.add_space(28.0);
+            let (title, who) = match &self.lyrics {
+                Some(Ok(l)) if l.has_lines() => (l.name.clone(), l.artist.clone()),
+                _ => (self.state.name.clone(), self.state.artists.first().map(|a| a.name.clone()).unwrap_or_default()),
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Lyrics").font(bold(48.0)).color(text));
+                    let line = if who.is_empty() { title.clone() } else { format!("{title} · {who}") };
+                    if !line.trim().is_empty() {
+                        ui.label(egui::RichText::new(line).font(regular(15.0)).color(sub));
+                    }
+                });
+            });
+            ui.add_space(20.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    let inner = (ui.available_width() - pad).max(240.0);
+                    ui.set_max_width(inner);
+                    match &self.lyrics {
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(egui::RichText::new("Looking for the lyrics…").font(regular(15.0)).color(sub));
+                            });
+                        }
+                        Some(Err(e)) => {
+                            ui.label(egui::RichText::new(e).font(regular(16.0)).color(sub));
+                        }
+                        Some(Ok(l)) if l.has_lines() => {
+                            for line in &l.lines {
+                                ui.label(egui::RichText::new(&line.words).font(regular(18.0)).color(text));
+                                ui.add_space(2.0);
+                            }
+                        }
+                        Some(Ok(l)) => {
+                            ui.label(egui::RichText::new(crate::lyrics::empty_message(&l.why)).font(regular(16.0)).color(sub));
+                        }
+                    }
+                });
+            });
+            ui.add_space(28.0);
+        });
+    }
+
     fn main_view(&mut self, ui: &mut Ui) {
         // With the last session cached, the page shows straight away while the engine starts.
         let cached = self.library_loaded && self.engine_starting();
-        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Customize && self.route != Route::Report && !cached {
+        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && !cached {
             self.connect_card(ui);
             return;
         }
@@ -1711,6 +1808,7 @@ impl TonApp {
             Route::Open(uri) => self.collection_page(ui, &uri),
             Route::Spicetify => self.spicetify_page(ui),
             Route::Customize => self.customize_page(ui),
+            Route::Lyrics => self.lyrics_page(ui),
             Route::Report => {
                 let conn_summary = format!("{:?}", self.conn);
                 let pal = self.pal.clone();
@@ -3649,7 +3747,9 @@ impl eframe::App for TonApp {
             if shot.done.load(Ordering::SeqCst) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if !shot.requested {
-                let ready = if self.route == Route::Report {
+                let ready = if self.route == Route::Lyrics {
+                    self.frame >= 120 && self.splash_gone() && self.lyrics.is_some()
+                } else if self.route == Route::Report {
                     self.frame >= 120 && self.splash_gone() && !self.report.is_scanning()
                 } else {
                     self.frame >= 120 && self.splash_gone() && (self.conn != Conn::Searching && {

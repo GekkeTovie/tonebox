@@ -34,6 +34,8 @@ pub enum Icon {
     Code,
     /// Bug / diagnostics icon for the one-click GitHub log reporter.
     Bug,
+    /// Microphone: the lyrics of the song that plays.
+    Mic,
     Close,
     Bars,
 }
@@ -191,6 +193,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.line_segment([r.lerp_inside(vec2(0.7, 0.25)), r.lerp_inside(vec2(0.92, 0.5))], s);
             p.line_segment([r.lerp_inside(vec2(0.92, 0.5)), r.lerp_inside(vec2(0.7, 0.75))], s);
             p.line_segment([r.lerp_inside(vec2(0.58, 0.15)), r.lerp_inside(vec2(0.42, 0.85))], s);
+        }
+        Icon::Mic => {
+            let cap = Rect::from_min_max(r.lerp_inside(vec2(0.4, 0.08)), r.lerp_inside(vec2(0.6, 0.52)));
+            p.rect_stroke(cap, w * 0.12, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([r.lerp_inside(vec2(0.24, 0.36)), r.lerp_inside(vec2(0.28, 0.5))], s);
+            p.line_segment([r.lerp_inside(vec2(0.28, 0.5)), r.lerp_inside(vec2(0.38, 0.62))], s);
+            p.line_segment([r.lerp_inside(vec2(0.76, 0.36)), r.lerp_inside(vec2(0.72, 0.5))], s);
+            p.line_segment([r.lerp_inside(vec2(0.72, 0.5)), r.lerp_inside(vec2(0.62, 0.62))], s);
+            p.line_segment([r.lerp_inside(vec2(0.5, 0.62)), r.lerp_inside(vec2(0.5, 0.84))], s);
+            p.line_segment([r.lerp_inside(vec2(0.34, 0.84)), r.lerp_inside(vec2(0.66, 0.84))], s);
         }
         Icon::Bug => {
             let body = Rect::from_min_max(r.lerp_inside(vec2(0.28, 0.34)), r.lerp_inside(vec2(0.72, 0.86)));

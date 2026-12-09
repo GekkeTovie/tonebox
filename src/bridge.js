@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 8;
+  const V = 9;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -177,6 +177,30 @@ window.__tonebox = (() => {
         }
       }
       return { tracks, cards };
+    },
+    // The lyrics Spotify itself shows for the song that plays, from its own lyrics service.
+    async lyrics() {
+      const it = Spicetify.Player.data?.item;
+      if (!it || !it.uri || !it.uri.startsWith("spotify:track:")) return { why: "none", name: "", artist: "", sync: "", lines: [] };
+      const id = it.uri.split(":")[2];
+      const market = (Spicetify.Locale && Spicetify.Locale.getLocale && Spicetify.Locale.getLocale()) || "NL";
+      const empty = { why: "missing", name: it.name || "", artist: it.artists?.[0]?.name || "", sync: "", lines: [] };
+      let r;
+      try {
+        r = await Spicetify.CosmosAsync.get("https://spclient.wg.spotify.com/color-lyrics/v2/track/" + id + "?format=json&vocalRemoval=false&market=" + market);
+      } catch (e) {
+        return empty;
+      }
+      const lines = (r?.lyrics?.lines || [])
+        .map((l) => ({ ms: parseInt(l.startTimeMs || "0", 10) || 0, words: String(l.words || "").trim() }))
+        .filter((l) => l.words);
+      return {
+        why: lines.length ? "ok" : "missing",
+        name: it.name || "",
+        artist: it.artists?.[0]?.name || "",
+        sync: r?.lyrics?.syncType || "",
+        lines,
+      };
     },
     // Spotify's own play history, as its queue panel's "Recently played" tab shows it.
     async recent() {

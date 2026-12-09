@@ -12,6 +12,7 @@ mod icons;
 mod images;
 mod log_report;
 mod logger;
+mod lyrics;
 mod report_ui;
 // The player setup is shared with the setup program, so both do the same thing.
 #[path = "../shared/player_setup.rs"]
