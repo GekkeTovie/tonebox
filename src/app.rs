@@ -1,7 +1,6 @@
 //! The window: top bar, Your Library, the main view, the Now Playing view and the player bar.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -94,11 +93,11 @@ impl Default for Settings {
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
-/// line goes to the log file as well.
+/// line goes to the log file as well (see logger.rs).
 pub fn trace(what: &str) {
     // The frame counter is a measuring aid, not something a person reading the log needs.
     if !what.starts_with("frame ") {
-        log(what);
+        crate::logger::info(what);
     }
     if std::env::var_os("TONEBOX_TRACE").is_some() {
         eprintln!("[{:6.3} s] {what}", t0().elapsed().as_secs_f64());
@@ -110,97 +109,6 @@ fn t0() -> Instant {
     *T0.get_or_init(Instant::now)
 }
 
-/// The one file Tonebox writes what it does to. The Logs button opens it.
-pub fn log_path() -> PathBuf {
-    dirs::config_dir().unwrap_or_default().join("tonebox").join("tonebox.log")
-}
-
-/// Writes one line to the log. The file is made on the first line and kept near a megabyte: past
-/// that the old lines become tonebox.log.old.
-pub fn log(line: &str) {
-    let p = log_path();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if std::fs::metadata(&p).map(|m| m.len() > 1_000_000).unwrap_or(false) {
-        let _ = std::fs::rename(&p, p.with_file_name("tonebox.log.old"));
-    }
-    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) else { return };
-    let _ = writeln!(f, "[{:6.3} s] {line}", t0().elapsed().as_secs_f64());
-}
-
-/// Starts the log for this run, so even a fresh install has a file the Logs button can open.
-pub fn init_log() {
-    let p = log_path();
-    if let Some(d) = p.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
-        let _ = writeln!(f, "=== Tonebox {} started {} ===", updater::CURRENT_VERSION, utc_now());
-        let _ = writeln!(f, "log file: {}", p.display());
-    }
-}
-
-/// The date and time in UTC, to show which run a log line belongs to (no date library needed).
-fn utc_now() -> String {
-    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let days = (secs / 86_400) as i64;
-    let rem = secs % 86_400;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = if m <= 2 { y + 1 } else { y };
-    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, (rem % 3600) / 60)
-}
-
-/// Opens the log file with the program that reads it. A log that is empty or not made yet gets a
-/// first line, so the window is never blank.
-pub fn open_log() -> Result<PathBuf, String> {
-    let p = log_path();
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let empty = std::fs::metadata(&p).map(|m| m.len() == 0).unwrap_or(true);
-    if empty {
-        std::fs::write(&p, format!("=== Tonebox {} log ===\nNothing has been written yet.\n", updater::CURRENT_VERSION)).map_err(|e| format!("{}: {e}", p.display()))?;
-    }
-    open_with_system(&p)?;
-    Ok(p)
-}
-
-/// Opens the folder that holds the log.
-pub fn open_log_folder() -> Result<PathBuf, String> {
-    let p = log_path();
-    let dir = p.parent().map(PathBuf::from).unwrap_or_default();
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    #[cfg(target_os = "windows")]
-    {
-        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
-    }
-    Ok(dir)
-}
-
-fn open_with_system(p: &std::path::Path) -> Result<(), String> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("explorer").arg(p).spawn().map_err(|e| format!("Could not open the log: {e}"))?;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        std::process::Command::new("xdg-open").arg(p).spawn().map_err(|e| format!("Could not open the log: {e}"))?;
-    }
-    Ok(())
-}
 
 fn settings_path() -> PathBuf {
     dirs::config_dir().unwrap_or_default().join("tonebox").join("settings.json")
@@ -274,6 +182,7 @@ enum Route {
     Open(String),
     Spicetify,
     Customize,
+    Report,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -402,6 +311,8 @@ pub struct TonApp {
     update_dialog_open: bool,
     update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
     update_setup_launched: bool,
+    /// The built-in log reporter: the one Logs button in the window (see report_ui.rs).
+    report: crate::report_ui::ReportState,
     /// The download links the Marketplace remembers, read from Spotify's own page.
     mp_urls: Arc<Mutex<Option<BTreeMap<String, String>>>>,
     /// Whether that list was asked for since the last change.
@@ -513,6 +424,7 @@ impl TonApp {
             update_dialog_open: false,
             update_download: None,
             update_setup_launched: false,
+            report: crate::report_ui::ReportState::new(),
             mp_urls: Arc::new(Mutex::new(None)),
             mp_asked: false,
             ext_busy: Arc::new(AtomicBool::new(false)),
@@ -552,7 +464,7 @@ impl TonApp {
             }
             app.queue = c.queue;
         }
-        // Optional start page: --open <spotify uri> or --page spicetify|search|customize.
+        // Optional start page: --open <spotify uri> or --page spicetify|search|customize|report.
         let args: Vec<String> = std::env::args().collect();
         if let Some(u) = args.iter().position(|a| a == "--open").and_then(|i| args.get(i + 1)) {
             app.route = Route::Open(u.clone());
@@ -563,6 +475,7 @@ impl TonApp {
             Some("spicetify") => app.route = Route::Spicetify,
             Some("search") => app.route = Route::Search,
             Some("customize") => app.route = Route::Customize,
+            Some("report") | Some("logs") => app.route = Route::Report,
             _ => {}
         }
         app.apply_theme(&cc.egui_ctx);
@@ -710,7 +623,7 @@ impl TonApp {
 
     fn notify(&mut self, s: impl Into<String>) {
         let s = s.into();
-        log(&s);
+        crate::logger::info(&format!("notice: {s}"));
         self.notice = Some((s, Instant::now()));
     }
 
@@ -1137,12 +1050,18 @@ impl TonApp {
                     self.cache_dirty = true;
                 }
                 Evt::Page(uri, r) => {
+                    if let Err(e) = &r {
+                        crate::logger::error(&format!("page load failed ({uri}): {e}"));
+                    }
                     self.pages.insert(uri, match r {
                         Ok(c) => PageData::Ready(c),
                         Err(e) => PageData::Failed(e),
                     });
                 }
                 Evt::Search(q, r) => {
+                    if let Err(e) = &r {
+                        crate::logger::error(&format!("search failed: {e}"));
+                    }
                     if q == self.search_q.trim() {
                         self.search_res = Some(r);
                     }
@@ -1153,6 +1072,7 @@ impl TonApp {
                 Evt::UserUi(v) => self.take_script_ui(v),
                 Evt::ScriptRan(r) => {
                     if let Err(e) = &r {
+                        crate::logger::error(&format!("custom script error: {e}"));
                         self.script_log.push(("error".into(), e.clone()));
                         self.notify("Your script stopped with an error (see Customize)");
                     }
@@ -1589,13 +1509,11 @@ impl TonApp {
                     }
                 });
             }
-            // The way back to the log file, in the same style as the update button next to it.
-            let log_btn = ui.add(egui::Button::new(egui::RichText::new("Logs").font(bold(13.0)).color(sub)).fill(self.c("main-elevated")).corner_radius(14).min_size(vec2(30.0, 26.0)));
-            if log_btn.on_hover_text(format!("Open the log file: {}", log_path().display())).clicked() {
-                match open_log() {
-                    Ok(p) => self.notify(format!("Opening {}", p.display())),
-                    Err(e) => self.notify(e),
-                }
+            // The one way in to the logs: the bug icon from Craft Anything's reporter.
+            let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
+                .on_hover_text("Send logs as a GitHub Issue");
+            if bug_resp.clicked() {
+                self.go(Route::Report);
             }
             let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if self.route == Route::Spicetify { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
             if pal_resp.clicked() {
@@ -1783,7 +1701,7 @@ impl TonApp {
     fn main_view(&mut self, ui: &mut Ui) {
         // With the last session cached, the page shows straight away while the engine starts.
         let cached = self.library_loaded && self.engine_starting();
-        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Customize && !cached {
+        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Customize && self.route != Route::Report && !cached {
             self.connect_card(ui);
             return;
         }
@@ -1793,6 +1711,13 @@ impl TonApp {
             Route::Open(uri) => self.collection_page(ui, &uri),
             Route::Spicetify => self.spicetify_page(ui),
             Route::Customize => self.customize_page(ui),
+            Route::Report => {
+                let conn_summary = format!("{:?}", self.conn);
+                let pal = self.pal.clone();
+                if let Some(msg) = self.report.show(ui, &pal, self.port, &conn_summary) {
+                    self.notify(msg);
+                }
+            }
         }
     }
 
@@ -2262,6 +2187,13 @@ impl TonApp {
             ui.label(egui::RichText::new(title).font(bold(28.0)).color(text));
             ui.add_space(8.0);
             ui.label(egui::RichText::new(body).font(regular(15.0)).color(sub));
+            ui.add_space(12.0);
+            if pill(ui, "Send logs to GitHub", self.c("main-elevated"), text, None)
+                .on_hover_text("Open the built-in log reporter to send an AI-ready GitHub Issue")
+                .clicked()
+            {
+                self.go(Route::Report);
+            }
             ui.add_space(20.0);
             // One button for what has to happen now: the setup, a restart, or a start.
             if (!p.ready() || self.conn == Conn::NoPort) && !starting {
@@ -2771,7 +2703,7 @@ impl TonApp {
         if let Some((file, res)) = downloaded {
             match res {
                 Ok(()) => {
-                    log(&format!("{file} installed into {}", extensions::dir().display()));
+                    crate::logger::info(&format!("{file} installed into {}", extensions::dir().display()));
                     self.setup = SpicetifySetup::load();
                     self.mp_asked = false;
                     self.run_cli(vec![extensions::config_command(&file, true), vec!["apply".to_string()]], &format!("Adding {file} to Spotify"));
@@ -3021,31 +2953,6 @@ impl TonApp {
                 let apps = self.info.as_ref().map(|i| i.apps.clone()).unwrap_or_else(|| self.setup.custom_apps.clone());
                 for a in apps {
                     badge(ui, &a, text);
-                }
-            });
-            ui.add_space(28.0);
-            section(ui, pad, "Logs", "Tonebox writes what it does to one file. Read it back when something goes wrong; this is also where the Logs button in the top bar opens it.", text, sub);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                if pill(ui, "Open log file", self.c("button"), on(self.c("button")), None).clicked() {
-                    match open_log() {
-                        Ok(p) => self.notify(format!("Opening {}", p.display())),
-                        Err(e) => self.notify(e),
-                    }
-                }
-                if pill(ui, "Open its folder", Color32::TRANSPARENT, text, Some(sub)).clicked() {
-                    match open_log_folder() {
-                        Ok(p) => self.notify(format!("Opening {}", p.display())),
-                        Err(e) => self.notify(e),
-                    }
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                let path = log_path().display().to_string();
-                ui.label(egui::RichText::new(&path).font(regular(13.0)).color(sub));
-                if ui.add(egui::Button::new(egui::RichText::new("Copy path").font(regular(13.0)).color(text)).frame(false)).clicked() {
-                    ui.ctx().copy_text(path);
                 }
             });
             ui.add_space(28.0);
@@ -3742,13 +3649,17 @@ impl eframe::App for TonApp {
             if shot.done.load(Ordering::SeqCst) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             } else if !shot.requested {
-                let ready = self.frame >= 120 && self.splash_gone() && (self.conn != Conn::Searching && {
-                    let r = match self.conn {
-                        Conn::Connected => self.library_loaded && self.have_state && self.images.pending() == 0,
-                        _ => true,
-                    };
-                    r
-                });
+                let ready = if self.route == Route::Report {
+                    self.frame >= 120 && self.splash_gone() && !self.report.is_scanning()
+                } else {
+                    self.frame >= 120 && self.splash_gone() && (self.conn != Conn::Searching && {
+                        let r = match self.conn {
+                            Conn::Connected => self.library_loaded && self.have_state && self.images.pending() == 0,
+                            _ => true,
+                        };
+                        r
+                    })
+                };
                 let timed_out = self.started.elapsed() > Duration::from_secs(25) && self.frame >= 120;
                 // TONEBOX_SHOT_FRAME=n photographs frame n instead (to check the opening animation).
                 let at_frame = std::env::var("TONEBOX_SHOT_FRAME").ok().and_then(|v| v.parse::<u64>().ok());

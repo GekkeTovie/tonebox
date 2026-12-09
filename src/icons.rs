@@ -32,6 +32,8 @@ pub enum Icon {
     Window,
     /// </> : the person's own CSS and JavaScript.
     Code,
+    /// Bug / diagnostics icon for the one-click GitHub log reporter.
+    Bug,
     Close,
     Bars,
 }
@@ -189,6 +191,18 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.line_segment([r.lerp_inside(vec2(0.7, 0.25)), r.lerp_inside(vec2(0.92, 0.5))], s);
             p.line_segment([r.lerp_inside(vec2(0.92, 0.5)), r.lerp_inside(vec2(0.7, 0.75))], s);
             p.line_segment([r.lerp_inside(vec2(0.58, 0.15)), r.lerp_inside(vec2(0.42, 0.85))], s);
+        }
+        Icon::Bug => {
+            let body = Rect::from_min_max(r.lerp_inside(vec2(0.28, 0.34)), r.lerp_inside(vec2(0.72, 0.86)));
+            p.rect_stroke(body, w * 0.22, s, eframe::egui::StrokeKind::Middle);
+            p.circle_stroke(r.lerp_inside(vec2(0.5, 0.25)), w * 0.12, s);
+            p.line_segment([r.lerp_inside(vec2(0.5, 0.34)), r.lerp_inside(vec2(0.5, 0.86))], s);
+            for y in [0.46, 0.62, 0.78] {
+                p.line_segment([r.lerp_inside(vec2(0.1, y)), r.lerp_inside(vec2(0.28, y))], s);
+                p.line_segment([r.lerp_inside(vec2(0.72, y)), r.lerp_inside(vec2(0.9, y))], s);
+            }
+            p.line_segment([r.lerp_inside(vec2(0.36, 0.12)), r.lerp_inside(vec2(0.44, 0.18))], s);
+            p.line_segment([r.lerp_inside(vec2(0.64, 0.12)), r.lerp_inside(vec2(0.56, 0.18))], s);
         }
         Icon::Close => {
             p.line_segment([r.lerp_inside(vec2(0.2, 0.2)), r.lerp_inside(vec2(0.8, 0.8))], s);

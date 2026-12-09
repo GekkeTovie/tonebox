@@ -16,7 +16,7 @@ A light, fast desktop music player for **Windows** and **Linux**, written in Rus
 
 - **Ultra-Light Footprint**: ~14 MB RAM and ~1–3% CPU for Tonebox itself, while keeping Spotify's hidden background engine trimmed and undrawn (~32–37 MB RAM instead of hundreds of MB).
 - **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. Each extension row says whether its file is really there: a name that Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**.
-- **Logs button**: Opens Tonebox's log file (its full path is on the Spicetify page too). The log shows what Tonebox did and why something stopped.
+- **Built-in log reporter (Craft Anything's Logging, `0.1.4+`)**: Tonebox writes a rotating runtime log (`%APPDATA%\tonebox\tonebox.log`, or `~/.config/tonebox/tonebox.log` on Linux) and a crash log (`tonebox-crash.log`) next to it. The bug icon in the top bar is the only Logs button: it opens **Send Logs & Report Issue**, which collects the runtime log, your settings, your Spicetify config and Windows' own crash events, removes private data (user names, tokens, e-mail addresses, IP addresses), and sends one GitHub Issue that an AI agent can work from (`tonebox-issue-v1`).
 - **Custom CSS & JavaScript (`</>` button)**: Built-in editor for your own styles and scripts stored in `%APPDATA%\tonebox` (Windows) or `~/.config/tonebox` (Linux), with an AI-agent guide in [AGENTS.md](AGENTS.md).
 - **Built-in GitHub Releases Updater (`v0.1.1+`)**: Checks `GekkeTovie/tonebox` Releases on startup (or manually under **Spicetify → Tonebox updates**), verifies the companion `.sha256` checksum, and launches the official **`Tonebox-Setup-<version>.exe`** installer so all your settings, themes, and scripts are preserved.
 - **TovieIT | Social Rejects Launcher Support**: Can also be installed, updated, and launched directly from the [TovieIT | Social Rejects Launcher](https://github.com/GekkeTovie/tovieit-social-rejects-launcher) (which always invokes the official Tonebox Setup installer).
@@ -95,7 +95,7 @@ powershell -ExecutionPolicy Bypass -File build-installer.ps1
 
 ### Useful CLI Flags & Environment Variables
 - `--screenshot <file.png>` — captures the window and exits cleanly
-- `--page <spicetify|search|customize>` — opens directly on a specific view
+- `--page <spicetify|search|customize|report>` — opens directly on a specific view
 - `TONEBOX_TRACE=1` — prints startup timing trace
 - `TONEBOX_NO_CAP=1` — disables the engine memory cap
 - `TONEBOX_NO_MINIMIZE=1` — prevents keeping the hidden Spotify window minimized
@@ -103,9 +103,21 @@ powershell -ExecutionPolicy Bypass -File build-installer.ps1
 
 ---
 
+## Sending logs to GitHub
+
+The bug icon in the top bar opens the reporter. It needs a GitHub login once; it uses the first one it finds:
+
+1. `github_token` in `%APPDATA%\tonebox\log-reporter.json` (Windows) or `~/.config/tonebox/log-reporter.json` (Linux).
+2. The GitHub CLI: run `gh auth login` once, and Tonebox reuses that login (this is what this PC uses).
+3. A relay URL in the same file (`relay_url`, and `relay_secret`) for a machine without a login.
+4. Otherwise it opens a pre-filled GitHub form in your browser.
+
+That file also holds `repo` (default `GekkeTovie/tonebox`), `mode` (`auto`, `gh`, `token`, `relay` or `browser`) and `labels_csv`. Keep the token out of this repository: it is read from that file at run time and is never built into the program.
+
 ## Project Structure
 
 - `src/main.rs` & `src/app.rs` — Window lifecycle, UI panels, playback views, Spicetify page, and update modal.
+- `src/logger.rs`, `src/log_report.rs` & `src/report_ui.rs` — Rotating runtime and crash logger, privacy filter, issue builder and the Report page behind the bug icon.
 - `src/updater.rs` — Built-in GitHub Releases update checker with pure-Rust SHA-256 verification and Tonebox Setup launcher.
 - `src/bridge.rs` & `src/bridge.js` — WebSocket/CDP control bridge to Spotify's background engine.
 - `src/engine.rs` — Background engine launch, window hiding, memory trimming, and watchdog.
