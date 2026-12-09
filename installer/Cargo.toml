@@ -1,0 +1,21 @@
+# Tonebox's installer: one small program that carries Tonebox inside it.
+# Build Tonebox first (cargo build --release in app/), then this; build-installer.ps1 does both.
+[package]
+name = "tonebox-setup"
+version = "0.1.0"
+edition = "2024"
+build = "build.rs"
+
+[dependencies]
+# The same window toolkit as Tonebox, drawing with OpenGL.
+eframe = { version = "0.38.0", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+# Kept apart from Tonebox's own build.
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+strip = true

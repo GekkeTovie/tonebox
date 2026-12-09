@@ -1,0 +1,35 @@
+[package]
+name = "tonebox"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+dirs = "7.0.0"
+# Already part of egui's text stack: used to see which installed font has a character.
+skrifa = "0.49"
+eframe = { version = "0.38.0", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "links", "glow"] }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+ureq = "3.6.0"
+
+# Linux: open the window on X11 or Wayland.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38.0", default-features = false, features = ["x11", "wayland"] }
+
+[profile.dev]
+# Tonebox runs from this build, so it is fully optimised and without debug checks: less CPU.
+opt-level = 3
+debug-assertions = false
+overflow-checks = false
+
+[profile.dev.package."*"]
+opt-level = 3
+
+# The build the installer ships: smallest and fastest (whole-program optimisation, no symbols).
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
