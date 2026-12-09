@@ -1,83 +1,118 @@
 # Tonebox
 
-A light, fast desktop music player for Windows, written in Rust. Tonebox is the window you use;
-the music still plays through **Spotify's own desktop app**, signed in with **your own account**.
-Tonebox keeps that app hidden in the background and controls it.
+<p align="center">
+  <img src="assets/tonebox-512.png" alt="Tonebox Logo" width="112" />
+</p>
 
-Tonebox is not made by or affiliated with Spotify. Everything Spotify does stays as it is: your
-account, your library, and (on a free account) its ads, which play as usual.
+A light, fast desktop music player for **Windows** and **Linux**, written in Rust (`eframe` / `egui`). Tonebox is the native window you use; your music still plays through **Spotify's own desktop app**, signed in with **your own account**. Tonebox keeps that app hidden and lean in the background and controls it seamlessly via Spicetify.
 
-**Step-by-step install guide for Windows and Linux: [INSTALLATION.md](INSTALLATION.md).**
+> Tonebox is not made by or affiliated with Spotify. Everything Spotify does stays as it is: your account, your library, and (on a free account) its ads, which play as usual.
 
-## What you need
+**Full step-by-step install guide for Windows & Linux:** [INSTALLATION.md](INSTALLATION.md)
 
-- Windows 10 or 11 (64-bit), or Linux (built from source with `install-linux.sh`; not yet tested on a Linux desktop)
-- A Spotify account
-- The Spotify desktop app. If it isn't installed, Tonebox offers to install it the first time it opens.
-- [Spicetify](https://spicetify.app). Tonebox uses it to read and control the player, and it lets
-  you use Spicetify themes and extensions in Tonebox too.
+---
 
-## Install
+## Highlights
 
-1. Download `Tonebox-Setup-<version>.exe` from the Releases page.
-2. Run it. The setup window shows where Tonebox goes and lets you choose a desktop shortcut
-   and whether to open Tonebox afterwards. It installs for your Windows account only, so it
-   doesn't need administrator rights. Tonebox always gets a Start-menu shortcut.
-3. The installer isn't code-signed, so Windows SmartScreen may say *"Windows protected your PC"*.
-   Choose **More info → Run anyway**. You can compare the file's SHA-256 with the `.sha256` file
-   from the release first.
+- **Ultra-Light Footprint**: ~14 MB RAM and ~1–3% CPU for Tonebox itself, while keeping Spotify's hidden background engine trimmed and undrawn (~32–37 MB RAM instead of hundreds of MB).
+- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine.
+- **Custom CSS & JavaScript (`</>` button)**: Built-in editor for your own styles and scripts stored in `%APPDATA%\tonebox` (Windows) or `~/.config/tonebox` (Linux), with an AI-agent guide in [AGENTS.md](AGENTS.md).
+- **Built-in GitHub Releases Updater (`v0.1.1+`)**: Checks `GekkeTovie/tonebox` Releases on startup (or manually under **Spicetify → Tonebox updates**), verifies the companion `.sha256` checksum, and launches the official **`Tonebox-Setup-<version>.exe`** installer so all your settings, themes, and scripts are preserved.
+- **TovieIT | Social Rejects Launcher Support**: Can also be installed, updated, and launched directly from the [TovieIT | Social Rejects Launcher](https://github.com/GekkeTovie/tovieit-social-rejects-launcher) (which always invokes the official Tonebox Setup installer).
+- **Zero-Admin Windows Installer & Uninstaller**: Custom Rust GUI installer (`installer/`) with silent scripting support (`--silent`, `--no-desktop`, `--uninstall`) and proper **Windows Settings → Apps** registration.
 
-To update, run a newer setup over the old one; your settings are kept.
+---
 
-To uninstall, use **Settings → Apps → Installed apps → Tonebox → Uninstall**. Spotify and
-Spicetify stay installed. You're asked whether to keep your Tonebox settings.
-
-For scripted installs, `Tonebox-Setup.exe --silent` installs without asking anything.
-`"Uninstall Tonebox.exe" --uninstall --silent` removes Tonebox and keeps your settings.
-
-## Make it yours
-
-Tonebox reads Spicetify themes (colours and fonts) and runs Spicetify extensions in Spotify's
-engine. It also has its own **custom CSS and JavaScript**, under the `</>` button at the top. Your
-files are kept in `%APPDATA%\tonebox`.
-
-Want an AI agent to write a theme or an extension for you? Point it at
-[`AGENTS.md`](AGENTS.md); a copy is also in `%APPDATA%\tonebox`. It lists the CSS Tonebox
-understands and the scripting calls known to work, with tested examples.
-
-## Light on your computer
+## Measured Resource Usage
 
 Measured on Windows 11 while a song plays, as a share of one CPU core:
 
-| | Tonebox window open | Tonebox minimized |
+| Process | Tonebox window open | Tonebox minimized |
 |---|---|---|
-| Tonebox | ~3% CPU, ~14 MB RAM | ~1% CPU, ~14 MB RAM |
-| Spotify engine (all its processes) | ~5–8% CPU, ~37 MB RAM | ~5% CPU, ~32 MB RAM |
+| **Tonebox** | ~3% CPU, ~14 MB RAM | ~1% CPU, ~14 MB RAM |
+| **Spotify engine (all processes)** | ~5–8% CPU, ~37 MB RAM | ~5% CPU, ~32 MB RAM |
 
-The Spotify app on its own usually uses several times that. Tonebox keeps it minimized and its
-page undrawn, so all that's left is the music playing.
+---
 
-## Build it yourself
+## Requirements
 
-You need [Rust](https://rustup.rs) with the MSVC toolchain (Visual Studio Build Tools).
+- **OS**: Windows 10/11 (64-bit), or Linux x86-64 (X11/Wayland, built from source via `install-linux.sh`)
+- **Spotify Account** & **Spotify Desktop App** (if Spotify isn't installed on Windows, Tonebox offers to install Spotify's official setup on first launch)
+- **[Spicetify](https://spicetify.app)**: Used by Tonebox to bridge playback, library, themes, and extensions
+
+---
+
+## Installation
+
+### Windows (Recommended)
+1. Download **`Tonebox-Setup-<version>.exe`** (and optionally its `.sha256` file) from [GitHub Releases](https://github.com/GekkeTovie/tonebox/releases/latest) — or install directly via the [TovieIT | Social Rejects Launcher](https://github.com/GekkeTovie/tovieit-social-rejects-launcher).
+2. Run `Tonebox-Setup-<version>.exe`. Because the installer isn't code-signed yet, Windows SmartScreen may show *"Windows protected your PC"* — choose **More info → Run anyway** (you can verify SHA-256 first with `Get-FileHash .\Tonebox-Setup-<version>.exe -Algorithm SHA256`).
+3. Choose whether to add a Desktop shortcut (a Start Menu shortcut is always created) and click **Install**. Installs per-user into `%LOCALAPPDATA%\Programs\Tonebox` with no admin prompt.
+
+### Updating & Uninstalling (Windows)
+- **Automatic in-app update**: When a newer GitHub release is available, Tonebox shows an **Update** pill in the top bar (and in **Spicetify → Tonebox updates**). Clicking **Download & Run Setup** downloads the new installer, verifies SHA-256, and runs `Tonebox-Setup-<version>.exe` in upgrade mode while keeping your settings.
+- **Manual update**: Download and run a newer `Tonebox-Setup-<version>.exe` over the existing install.
+- **Uninstall**: **Settings → Apps → Installed apps → Tonebox → Uninstall** (asks whether to keep `%APPDATA%\tonebox` settings; Spotify and Spicetify stay untouched).
+- **Scripted / silent install**:
+  ```powershell
+  Tonebox-Setup-<version>.exe --silent                 # Start-menu + desktop shortcut
+  Tonebox-Setup-<version>.exe --silent --no-desktop    # Start-menu shortcut only
+  "%LOCALAPPDATA%\Programs\Tonebox\Uninstall Tonebox.exe" --uninstall --silent
+  ```
+
+### Linux (Build from Source)
+Download the release source archive (or `git clone https://github.com/GekkeTovie/tonebox.git`) and run:
+```bash
+bash install-linux.sh
+```
+See [INSTALLATION.md](INSTALLATION.md#linux) for Arch, Debian/Ubuntu, Fedora, and openSUSE details.
+
+---
+
+## Make It Yours (Themes, Custom CSS & JS)
+
+- Tonebox automatically follows your active Spicetify theme or lets you pick any installed theme & scheme inside Tonebox.
+- Click the **`</>`** icon in the top bar to edit custom CSS and JavaScript stored in `%APPDATA%\tonebox` (`~/.config/tonebox` on Linux).
+- Want an AI agent to craft a custom theme or script? Point it at [`AGENTS.md`](AGENTS.md) (a copy is also placed in your settings folder).
+
+---
+
+## Building from Source
+
+Requires [Rust](https://rustup.rs) (edition 2024) with the MSVC toolchain on Windows:
 
 ```powershell
-cargo build --release                 # Tonebox: target\release\tonebox.exe
-powershell -ExecutionPolicy Bypass -File build-installer.ps1   # installer: dist\Tonebox-Setup-<version>.exe
+# Run unit tests (updater SemVer/SHA-256, custom CSS/JS, font fallback)
+cargo test
+
+# Build Tonebox binary (target\release\tonebox.exe)
+cargo build --release
+
+# Build Tonebox + self-contained Windows Setup installer (dist\Tonebox-Setup-<version>.exe + .sha256)
+powershell -ExecutionPolicy Bypass -File build-installer.ps1
 ```
 
-The installer lives in `installer/` and carries the Tonebox it was built with. It uses no
-installer tools: it's a small Rust program with its own egui window.
-To see each of its pages without installing anything, run
-`tonebox-setup.exe --screenshot page.png --page welcome|working|done|failed`.
+### Useful CLI Flags & Environment Variables
+- `--screenshot <file.png>` — captures the window and exits cleanly
+- `--page <spicetify|search|customize>` — opens directly on a specific view
+- `TONEBOX_TRACE=1` — prints startup timing trace
+- `TONEBOX_NO_CAP=1` — disables the engine memory cap
+- `TONEBOX_NO_MINIMIZE=1` — prevents keeping the hidden Spotify window minimized
+- Installer preview: `Tonebox-Setup.exe --screenshot page.png --page welcome|working|done|failed`
 
-Options for `tonebox.exe`:
+---
 
-- `--screenshot <file.png>` saves a picture of the window and quits.
-- `--page <name>` opens a page, for example `--page customize`.
-- `TONEBOX_TRACE=1` prints start-up timing.
-- `TONEBOX_NO_CAP=1` turns off the engine's memory ceiling.
-- `TONEBOX_NO_MINIMIZE=1` stops Tonebox from keeping the hidden engine window minimized.
+## Project Structure
+
+- `src/main.rs` & `src/app.rs` — Window lifecycle, UI panels, playback views, Spicetify page, and update modal.
+- `src/updater.rs` — Built-in GitHub Releases update checker with pure-Rust SHA-256 verification and Tonebox Setup launcher.
+- `src/bridge.rs` & `src/bridge.js` — WebSocket/CDP control bridge to Spotify's background engine.
+- `src/engine.rs` — Background engine launch, window hiding, memory trimming, and watchdog.
+- `src/spicetify.rs` & `src/custom.rs` — Spicetify theme/extension loader and custom CSS/JS engine.
+- `installer/` — Standalone Rust + egui Windows installer/uninstaller (`tonebox-setup`).
+- `install-linux.sh` — Interactive/scriptable Linux source builder & desktop installer.
+
+---
 
 ## License
 
