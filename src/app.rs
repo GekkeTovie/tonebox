@@ -86,10 +86,12 @@ struct Settings {
     auto_check_updates: bool,
     /// Version tag the user chose to skip prompting for on startup.
     skipped_version: String,
+    /// The version that last ran. A different one means Tonebox just updated itself.
+    last_version: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new() }
+        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new() }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -181,6 +183,7 @@ enum Route {
     Search,
     Open(String),
     Spicetify,
+    Extensions,
     Customize,
     Report,
     Lyrics,
@@ -333,6 +336,8 @@ pub struct TonApp {
 impl TonApp {
     pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<PathBuf>, booted: bool) -> Self {
         let setup = SpicetifySetup::load();
+        // A settings file that is already there means the person had Tonebox before this run.
+        let had_settings = settings_path().is_file();
         let settings: Settings = std::fs::read_to_string(settings_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
         let ctx = cc.egui_ctx.clone();
         let port = bridge::port_from_flags(&setup.launch_flags);
@@ -480,11 +485,25 @@ impl TonApp {
         }
         match args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).map(String::as_str) {
             Some("spicetify") => app.route = Route::Spicetify,
+            Some("extensions") => app.route = Route::Extensions,
             Some("search") => app.route = Route::Search,
             Some("customize") => app.route = Route::Customize,
             Some("report") | Some("logs") => app.route = Route::Report,
             Some("lyrics") => app.route = Route::Lyrics,
             _ => {}
+        }
+        // Tonebox updated itself: apply Spicetify again by ourselves, so Spotify matches it at once.
+        let before = app.settings.last_version.clone();
+        if before != updater::CURRENT_VERSION {
+            app.settings.last_version = updater::CURRENT_VERSION.to_string();
+            app.save_settings();
+            // An empty version with a settings file means an older Tonebox ran: that is an update too.
+            if !before.is_empty() || had_settings {
+                crate::logger::info(&format!("Tonebox updated {} -> {}", if before.is_empty() { "an earlier version" } else { &before }, updater::CURRENT_VERSION));
+                if app.setup.found && app.setup.cli.is_some() {
+                    app.run_cli(vec![extensions::apply_command()], "spicetify apply");
+                }
+            }
         }
         app.apply_theme(&cc.egui_ctx);
         app
@@ -1525,22 +1544,13 @@ impl TonApp {
                     }
                 });
             }
-            // Lyrics: only while Spotify can show them, through a lyrics extension or Premium.
-            let can_show_lyrics = crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product)));
-            if can_show_lyrics {
-                let mic_resp = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
-                    .on_hover_text("Lyrics of the song that plays");
-                if mic_resp.clicked() {
-                    self.read_lyrics();
-                }
-            }
             // The one way in to the logs: the bug icon from Craft Anything's reporter.
             let bug_resp = icon_button(ui, Icon::Bug, 32.0, 0.58, if self.route == Route::Report { self.c("accent") } else { sub }, text, true)
                 .on_hover_text("Send logs as a GitHub Issue");
             if bug_resp.clicked() {
                 self.go(Route::Report);
             }
-            let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if self.route == Route::Spicetify { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
+            let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if matches!(self.route, Route::Spicetify | Route::Extensions) { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
             if pal_resp.clicked() {
                 self.go(Route::Spicetify);
             }
@@ -1798,7 +1808,7 @@ impl TonApp {
     fn main_view(&mut self, ui: &mut Ui) {
         // With the last session cached, the page shows straight away while the engine starts.
         let cached = self.library_loaded && self.engine_starting();
-        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && !cached {
+        if self.conn != Conn::Connected && self.route != Route::Spicetify && self.route != Route::Extensions && self.route != Route::Customize && self.route != Route::Report && self.route != Route::Lyrics && !cached {
             self.connect_card(ui);
             return;
         }
@@ -1807,6 +1817,7 @@ impl TonApp {
             Route::Search => self.search_page(ui),
             Route::Open(uri) => self.collection_page(ui, &uri),
             Route::Spicetify => self.spicetify_page(ui),
+            Route::Extensions => self.extensions_page(ui),
             Route::Customize => self.customize_page(ui),
             Route::Lyrics => self.lyrics_page(ui),
             Route::Report => {
@@ -2521,6 +2532,8 @@ impl TonApp {
             return;
         };
         if self.cli_busy.swap(true, Ordering::SeqCst) {
+            crate::logger::warn(&format!("{label}: skipped, another spicetify command is still running"));
+            self.notify(format!("{label}: wait for the running spicetify command"));
             return;
         }
         let out = self.cli_out.clone();
@@ -2531,14 +2544,29 @@ impl TonApp {
             let mut log = String::new();
             let mut ok = true;
             for a in args {
+                // The apply step is the one a person looks for in the log, so name it as it is.
+                let is_apply = a.first().is_some_and(|s| s == "apply");
                 match std::process::Command::new(&cli).args(&a).arg("-q").output() {
                     Ok(o) => {
                         ok &= o.status.success();
-                        log.push_str(&String::from_utf8_lossy(&o.stdout));
-                        log.push_str(&String::from_utf8_lossy(&o.stderr));
+                        let out = String::from_utf8_lossy(&o.stdout).to_string();
+                        let err = String::from_utf8_lossy(&o.stderr).to_string();
+                        if is_apply {
+                            let why = err.lines().rev().chain(out.lines().rev()).find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).unwrap_or_default();
+                            if o.status.success() {
+                                crate::logger::info("spicetify apply: done");
+                            } else {
+                                crate::logger::error(&format!("spicetify apply failed: {why}"));
+                            }
+                        }
+                        log.push_str(&out);
+                        log.push_str(&err);
                     }
                     Err(e) => {
                         ok = false;
+                        if is_apply {
+                            crate::logger::error(&format!("spicetify apply failed: {e}"));
+                        }
                         log.push_str(&e.to_string());
                     }
                 }
@@ -2564,8 +2592,9 @@ impl TonApp {
         });
     }
 
-    /// Puts an extension's file back from the link the Marketplace used, then adds it to Spicetify.
-    fn install_extension(&mut self, file: String, url: String, ctx: egui::Context) {
+    /// Puts an extension's file back, then adds it to Spicetify. Tonebox's own file wins when it
+    /// carries one; otherwise the link the Marketplace used is downloaded.
+    fn install_extension(&mut self, file: String, url: Option<String>, ctx: egui::Context) {
         if self.ext_busy.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -2573,7 +2602,13 @@ impl TonApp {
         let busy = self.ext_busy.clone();
         let done = self.ext_done.clone();
         std::thread::spawn(move || {
-            let res = extensions::download(&url).and_then(|js| extensions::install(&extensions::dir(), &file, &js).map(|_| ()));
+            let res = match extensions::bundled(&file) {
+                Some(js) => extensions::install(&extensions::dir(), &file, js).map(|_| ()),
+                None => match url {
+                    Some(url) => extensions::download(&url).and_then(|js| extensions::install(&extensions::dir(), &file, &js).map(|_| ())),
+                    None => Err("Tonebox has no link for this one".to_string()),
+                },
+            };
             *done.lock().unwrap() = Some((file, res));
             busy.store(false, Ordering::SeqCst);
             ctx.request_repaint();
@@ -2588,7 +2623,7 @@ impl TonApp {
         }
         self.notify(format!("Removing {file}…"));
         self.setup = SpicetifySetup::load();
-        self.run_cli(vec![extensions::config_command(&file, false), vec!["apply".to_string()]], "Taking it out of Spotify");
+        self.run_cli(extensions::change_steps(&file, false), "Taking it out of Spotify");
     }
 
     /// The person's own CSS and JavaScript: editors, what was applied, the script's output, and a
@@ -2804,7 +2839,7 @@ impl TonApp {
                     crate::logger::info(&format!("{file} installed into {}", extensions::dir().display()));
                     self.setup = SpicetifySetup::load();
                     self.mp_asked = false;
-                    self.run_cli(vec![extensions::config_command(&file, true), vec!["apply".to_string()]], &format!("Adding {file} to Spotify"));
+                    self.run_cli(extensions::change_steps(&file, true), &format!("Adding {file} to Spotify"));
                 }
                 Err(e) => self.notify(format!("{file} was not installed: {e}")),
             }
@@ -3489,7 +3524,7 @@ impl TonApp {
         });
 
         // Right: now playing view, queue, volume.
-        let right = Rect::from_min_max(pos2(rect.right() - 300.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
+        let right = Rect::from_min_max(pos2(rect.right() - 336.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let vol = self.vol_drag.map(|(v, _)| v as f64).unwrap_or(st.vol);
@@ -3557,6 +3592,15 @@ impl TonApp {
                     self.right_mode = RightMode::NowPlaying;
                 }
                 self.save_settings();
+            }
+            // Lyrics: between repeat and these controls, and only while Spotify can show them.
+            if crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product))) {
+                ui.add_space(2.0);
+                let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
+                    .on_hover_text("Lyrics of the song that plays");
+                if mic.clicked() {
+                    self.read_lyrics();
+                }
             }
         });
     }
