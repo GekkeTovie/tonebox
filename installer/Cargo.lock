@@ -1814,7 +1814,7 @@ dependencies = [
 
 [[package]]
 name = "tonebox-setup"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "eframe",
  "image",

@@ -1,6 +1,7 @@
 //! The window: top bar, Your Library, the main view, the Now Playing view and the player bar.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,7 @@ use serde_json::json;
 use crate::custom;
 use crate::glyphs;
 use crate::engine;
+use crate::extensions;
 use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Evt, Info, PlayerState, SearchResult, Track};
 use crate::icons::{self, Icon};
 use crate::images::Images;
@@ -91,13 +93,113 @@ impl Default for Settings {
         Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new() }
     }
 }
-/// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring.
+/// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
+/// line goes to the log file as well.
 pub fn trace(what: &str) {
-    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-    let t0 = *T0.get_or_init(Instant::now);
-    if std::env::var_os("TONEBOX_TRACE").is_some() {
-        eprintln!("[{:6.3} s] {what}", t0.elapsed().as_secs_f64());
+    // The frame counter is a measuring aid, not something a person reading the log needs.
+    if !what.starts_with("frame ") {
+        log(what);
     }
+    if std::env::var_os("TONEBOX_TRACE").is_some() {
+        eprintln!("[{:6.3} s] {what}", t0().elapsed().as_secs_f64());
+    }
+}
+
+fn t0() -> Instant {
+    static T0: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    *T0.get_or_init(Instant::now)
+}
+
+/// The one file Tonebox writes what it does to. The Logs button opens it.
+pub fn log_path() -> PathBuf {
+    dirs::config_dir().unwrap_or_default().join("tonebox").join("tonebox.log")
+}
+
+/// Writes one line to the log. The file is made on the first line and kept near a megabyte: past
+/// that the old lines become tonebox.log.old.
+pub fn log(line: &str) {
+    let p = log_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if std::fs::metadata(&p).map(|m| m.len() > 1_000_000).unwrap_or(false) {
+        let _ = std::fs::rename(&p, p.with_file_name("tonebox.log.old"));
+    }
+    let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) else { return };
+    let _ = writeln!(f, "[{:6.3} s] {line}", t0().elapsed().as_secs_f64());
+}
+
+/// Starts the log for this run, so even a fresh install has a file the Logs button can open.
+pub fn init_log() {
+    let p = log_path();
+    if let Some(d) = p.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = writeln!(f, "=== Tonebox {} started {} ===", updater::CURRENT_VERSION, utc_now());
+        let _ = writeln!(f, "log file: {}", p.display());
+    }
+}
+
+/// The date and time in UTC, to show which run a log line belongs to (no date library needed).
+fn utc_now() -> String {
+    let secs = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, (rem % 3600) / 60)
+}
+
+/// Opens the log file with the program that reads it. A log that is empty or not made yet gets a
+/// first line, so the window is never blank.
+pub fn open_log() -> Result<PathBuf, String> {
+    let p = log_path();
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+    }
+    let empty = std::fs::metadata(&p).map(|m| m.len() == 0).unwrap_or(true);
+    if empty {
+        std::fs::write(&p, format!("=== Tonebox {} log ===\nNothing has been written yet.\n", updater::CURRENT_VERSION)).map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    open_with_system(&p)?;
+    Ok(p)
+}
+
+/// Opens the folder that holds the log.
+pub fn open_log_folder() -> Result<PathBuf, String> {
+    let p = log_path();
+    let dir = p.parent().map(PathBuf::from).unwrap_or_default();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(dir)
+}
+
+fn open_with_system(p: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer").arg(p).spawn().map_err(|e| format!("Could not open the log: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open").arg(p).spawn().map_err(|e| format!("Could not open the log: {e}"))?;
+    }
+    Ok(())
 }
 
 fn settings_path() -> PathBuf {
@@ -300,6 +402,16 @@ pub struct TonApp {
     update_dialog_open: bool,
     update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
     update_setup_launched: bool,
+    /// The download links the Marketplace remembers, read from Spotify's own page.
+    mp_urls: Arc<Mutex<Option<BTreeMap<String, String>>>>,
+    /// Whether that list was asked for since the last change.
+    mp_asked: bool,
+    /// Installing or removing an extension takes a moment; its button says so.
+    ext_busy: Arc<AtomicBool>,
+    /// (extension, result) of the last download, for the page to pick up.
+    ext_done: Arc<Mutex<Option<(String, Result<(), String>)>>>,
+    /// Which extension waits for a second click before its file is deleted.
+    ext_confirm_remove: Option<String>,
 }
 
 impl TonApp {
@@ -401,6 +513,11 @@ impl TonApp {
             update_dialog_open: false,
             update_download: None,
             update_setup_launched: false,
+            mp_urls: Arc::new(Mutex::new(None)),
+            mp_asked: false,
+            ext_busy: Arc::new(AtomicBool::new(false)),
+            ext_done: Arc::new(Mutex::new(None)),
+            ext_confirm_remove: None,
         };
         if booted {
             app.engine_owned = true;
@@ -592,7 +709,9 @@ impl TonApp {
     }
 
     fn notify(&mut self, s: impl Into<String>) {
-        self.notice = Some((s.into(), Instant::now()));
+        let s = s.into();
+        log(&s);
+        self.notice = Some((s, Instant::now()));
     }
 
     fn go(&mut self, r: Route) {
@@ -1047,6 +1166,8 @@ impl TonApp {
         if let Some(out) = out {
             self.notify(out);
             self.setup = SpicetifySetup::load();
+            // Spicetify's own files may have changed with it: read the extension links again.
+            self.mp_asked = false;
             self.apply_theme(ctx);
         }
         if !self.custom_loaded {
@@ -1467,6 +1588,14 @@ impl TonApp {
                         }
                     }
                 });
+            }
+            // The way back to the log file, in the same style as the update button next to it.
+            let log_btn = ui.add(egui::Button::new(egui::RichText::new("Logs").font(bold(13.0)).color(sub)).fill(self.c("main-elevated")).corner_radius(14).min_size(vec2(30.0, 26.0)));
+            if log_btn.on_hover_text(format!("Open the log file: {}", log_path().display())).clicked() {
+                match open_log() {
+                    Ok(p) => self.notify(format!("Opening {}", p.display())),
+                    Err(e) => self.notify(e),
+                }
             }
             let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if self.route == Route::Spicetify { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
             if pal_resp.clicked() {
@@ -2390,6 +2519,48 @@ impl TonApp {
         });
     }
 
+    /// Asks Spotify's own page what the Marketplace installed there, so a file that went missing can
+    /// be put back from the link the Marketplace used.
+    fn ask_marketplace_urls(&mut self, ctx: egui::Context) {
+        let port = self.port;
+        let slot = self.mp_urls.clone();
+        std::thread::spawn(move || {
+            let text = engine::eval_page(port, extensions::MARKETPLACE_JS).unwrap_or_default();
+            let map = serde_json::from_str::<serde_json::Value>(&text).map(|v| extensions::urls_from_export(&v)).unwrap_or_default();
+            if !map.is_empty() {
+                *slot.lock().unwrap() = Some(map);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    /// Puts an extension's file back from the link the Marketplace used, then adds it to Spicetify.
+    fn install_extension(&mut self, file: String, url: String, ctx: egui::Context) {
+        if self.ext_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.notify(format!("Installing {file}…"));
+        let busy = self.ext_busy.clone();
+        let done = self.ext_done.clone();
+        std::thread::spawn(move || {
+            let res = extensions::download(&url).and_then(|js| extensions::install(&extensions::dir(), &file, &js).map(|_| ()));
+            *done.lock().unwrap() = Some((file, res));
+            busy.store(false, Ordering::SeqCst);
+            ctx.request_repaint();
+        });
+    }
+
+    /// Deletes an extension's file and takes it out of Spicetify's list.
+    fn remove_extension(&mut self, file: String) {
+        if let Err(e) = extensions::remove(&extensions::dir(), &file) {
+            self.notify(format!("Could not remove {file}: {e}"));
+            return;
+        }
+        self.notify(format!("Removing {file}…"));
+        self.setup = SpicetifySetup::load();
+        self.run_cli(vec![extensions::config_command(&file, false), vec!["apply".to_string()]], "Taking it out of Spotify");
+    }
+
     /// The person's own CSS and JavaScript: editors, what was applied, the script's output, and a
     /// reference of what Tonebox understands.
     fn customize_page(&mut self, ui: &mut Ui) {
@@ -2595,6 +2766,19 @@ impl TonApp {
     }
 
     fn spicetify_page(&mut self, ui: &mut Ui) {
+        // A downloaded extension is on disk: put it in Spicetify's list and apply.
+        let downloaded = self.ext_done.lock().unwrap().take();
+        if let Some((file, res)) = downloaded {
+            match res {
+                Ok(()) => {
+                    log(&format!("{file} installed into {}", extensions::dir().display()));
+                    self.setup = SpicetifySetup::load();
+                    self.mp_asked = false;
+                    self.run_cli(vec![extensions::config_command(&file, true), vec!["apply".to_string()]], &format!("Adding {file} to Spotify"));
+                }
+                Err(e) => self.notify(format!("{file} was not installed: {e}")),
+            }
+        }
         let text = self.c("text");
         let sub = self.c("subtext");
         let card = with_alpha(self.c("main-elevated"), 0.9);
@@ -2706,37 +2890,74 @@ impl TonApp {
             ui.add_space(28.0);
 
             // --- Extensions
-            section(ui, pad, "Extensions", "Extensions run inside Spotify's own engine, which Tonebox drives, so they keep shaping playback, the queue and Spotify's player. Ones that draw panels or buttons show them in Spotify's window (top-right window button).", text, sub);
+            section(ui, pad, "Extensions", "Extensions run inside Spotify's own engine, which Tonebox drives, so they keep shaping playback, the queue and Spotify's player. A row says installed only when its file is in Spicetify's Extensions folder. Install puts a missing file back from the link the Marketplace itself used; Tonebox never ships an extension of its own.", text, sub);
             let live: Vec<String> = self.info.as_ref().map(|i| i.extensions.clone()).unwrap_or_default();
-            let mut exts = self.setup.extensions.clone();
-            for l in &live {
-                if !exts.iter().any(|e| &e.file == l) {
-                    exts.push(crate::spicetify::Extension { file: l.clone(), path: None, enabled_in_config: false, description: "Installed from the Marketplace".into() });
-                }
+            let urls = self.mp_urls.lock().unwrap().clone().unwrap_or_default();
+            if !self.mp_asked {
+                self.mp_asked = true;
+                self.ask_marketplace_urls(ui.ctx().clone());
             }
-            let mut toggles: Vec<Vec<String>> = vec![];
-            for e in &exts {
+            let rows = extensions::rows(&self.setup, &live, &urls);
+            let ext_busy = self.ext_busy.load(Ordering::SeqCst);
+            let mut toggles: Vec<(String, bool)> = vec![];
+            let mut install: Option<(String, Option<String>)> = None;
+            let mut remove: Option<String> = None;
+            for r in &rows {
+                let confirm = self.ext_confirm_remove.as_deref() == Some(r.file.as_str());
                 Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
                     Frame::new().fill(card).corner_radius(8).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
                         ui.set_width(inner_w - 32.0);
                         ui.horizontal(|ui| {
-                            let running = live.contains(&e.file);
-                            let mut on_ = e.enabled_in_config;
-                            let can_toggle = e.path.is_some() || e.enabled_in_config;
-                            if ui.add_enabled(can_toggle && self.setup.cli.is_some(), egui::Checkbox::without_text(&mut on_)).on_hover_text("Turn on/off in Spicetify's config").changed() {
-                                toggles.push(vec!["config".into(), "extensions".into(), if on_ { e.file.clone() } else { format!("{}-", e.file) }]);
+                            let mut on_ = r.enabled;
+                            let can_toggle = r.installed() && self.setup.cli.is_some();
+                            if ui.add_enabled(can_toggle, egui::Checkbox::without_text(&mut on_)).on_hover_text("Turn on/off in Spicetify's config").changed() {
+                                toggles.push((r.file.clone(), on_));
                             }
                             ui.vertical(|ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&e.file).font(bold(15.0)).color(text));
-                                    if running {
-                                        badge(ui, "running in Spotify", accent);
-                                    } else if e.enabled_in_config {
-                                        badge(ui, "enabled, apply to load", sub);
+                                    ui.label(egui::RichText::new(&r.file).font(bold(15.0)).color(text));
+                                    match r.state() {
+                                        extensions::State::On if live.contains(&r.file) => {
+                                            badge(ui, "installed · running in Spotify", accent);
+                                        }
+                                        extensions::State::On => {
+                                            badge(ui, "installed · apply to load", sub);
+                                        }
+                                        extensions::State::Off => {
+                                            badge(ui, "installed · off", sub);
+                                        }
+                                        extensions::State::Missing => {
+                                            badge(ui, "listed, file missing", self.c("notification-error"));
+                                        }
                                     }
                                 });
-                                if !e.description.is_empty() {
-                                    ui.label(egui::RichText::new(&e.description).font(regular(13.0)).color(sub));
+                                let note = if r.state() == extensions::State::Missing {
+                                    "Spotify's list still has it, but its file is gone, so nothing of it runs. Install puts the file back.".to_string()
+                                } else {
+                                    r.description.clone()
+                                };
+                                if !note.is_empty() {
+                                    ui.label(egui::RichText::new(note).font(regular(13.0)).color(sub));
+                                }
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if r.installed() {
+                                    let label = if confirm { "Click again: remove" } else { "Remove" };
+                                    let fg = if confirm { self.c("notification-error") } else { text };
+                                    if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub)).on_hover_text("Deletes its file and takes it out of Spicetify's list").clicked() {
+                                        remove = Some(r.file.clone());
+                                    }
+                                } else {
+                                    let label = if ext_busy { "Installing…" } else { "Install" };
+                                    let resp = pill(ui, label, accent, on(accent), None);
+                                    let resp = if r.fixable() {
+                                        resp.on_hover_text("Downloads it from the link the Marketplace used and adds it to Spotify")
+                                    } else {
+                                        resp.on_hover_text("Tonebox has no link for this one: open the Marketplace in Spotify's window and press Install there")
+                                    };
+                                    if resp.clicked() && !ext_busy {
+                                        install = Some((r.file.clone(), r.url.clone()));
+                                    }
                                 }
                             });
                         });
@@ -2745,7 +2966,25 @@ impl TonApp {
                 ui.add_space(6.0);
             }
             if !toggles.is_empty() {
-                self.run_cli(toggles, "Updating Spicetify's extension list");
+                let cmds: Vec<Vec<String>> = toggles.iter().map(|(file, on)| extensions::config_command(file, *on)).collect();
+                self.run_cli(cmds, "Updating Spicetify's extension list");
+            }
+            if let Some((file, url)) = install {
+                match url {
+                    Some(url) => self.install_extension(file, url, ui.ctx().clone()),
+                    None => {
+                        self.notify("The Marketplace has this one: open it in Spotify's window and press Install there.");
+                        self.show_engine();
+                    }
+                }
+            }
+            if let Some(file) = remove {
+                if self.ext_confirm_remove.as_deref() == Some(file.as_str()) {
+                    self.ext_confirm_remove = None;
+                    self.remove_extension(file);
+                } else {
+                    self.ext_confirm_remove = Some(file);
+                }
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
@@ -2782,6 +3021,31 @@ impl TonApp {
                 let apps = self.info.as_ref().map(|i| i.apps.clone()).unwrap_or_else(|| self.setup.custom_apps.clone());
                 for a in apps {
                     badge(ui, &a, text);
+                }
+            });
+            ui.add_space(28.0);
+            section(ui, pad, "Logs", "Tonebox writes what it does to one file. Read it back when something goes wrong; this is also where the Logs button in the top bar opens it.", text, sub);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                if pill(ui, "Open log file", self.c("button"), on(self.c("button")), None).clicked() {
+                    match open_log() {
+                        Ok(p) => self.notify(format!("Opening {}", p.display())),
+                        Err(e) => self.notify(e),
+                    }
+                }
+                if pill(ui, "Open its folder", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                    match open_log_folder() {
+                        Ok(p) => self.notify(format!("Opening {}", p.display())),
+                        Err(e) => self.notify(e),
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                let path = log_path().display().to_string();
+                ui.label(egui::RichText::new(&path).font(regular(13.0)).color(sub));
+                if ui.add(egui::Button::new(egui::RichText::new("Copy path").font(regular(13.0)).color(text)).frame(false)).clicked() {
+                    ui.ctx().copy_text(path);
                 }
             });
             ui.add_space(28.0);

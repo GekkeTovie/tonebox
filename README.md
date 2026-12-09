@@ -15,7 +15,8 @@ A light, fast desktop music player for **Windows** and **Linux**, written in Rus
 ## Highlights
 
 - **Ultra-Light Footprint**: ~14 MB RAM and ~1–3% CPU for Tonebox itself, while keeping Spotify's hidden background engine trimmed and undrawn (~32–37 MB RAM instead of hundreds of MB).
-- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine.
+- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. Each extension row says whether its file is really there: a name that Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**.
+- **Logs button**: Opens Tonebox's log file (its full path is on the Spicetify page too). The log shows what Tonebox did and why something stopped.
 - **Custom CSS & JavaScript (`</>` button)**: Built-in editor for your own styles and scripts stored in `%APPDATA%\tonebox` (Windows) or `~/.config/tonebox` (Linux), with an AI-agent guide in [AGENTS.md](AGENTS.md).
 - **Built-in GitHub Releases Updater (`v0.1.1+`)**: Checks `GekkeTovie/tonebox` Releases on startup (or manually under **Spicetify → Tonebox updates**), verifies the companion `.sha256` checksum, and launches the official **`Tonebox-Setup-<version>.exe`** installer so all your settings, themes, and scripts are preserved.
 - **TovieIT | Social Rejects Launcher Support**: Can also be installed, updated, and launched directly from the [TovieIT | Social Rejects Launcher](https://github.com/GekkeTovie/tovieit-social-rejects-launcher) (which always invokes the official Tonebox Setup installer).

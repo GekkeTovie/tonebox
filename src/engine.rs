@@ -435,6 +435,29 @@ fn get_json(port: u16, path: &str) -> Option<serde_json::Value> {
     serde_json::from_str(resp.split("\r\n\r\n").nth(1)?.trim()).ok()
 }
 
+/// Runs JavaScript in the engine's page and returns its result as text, so Tonebox can read what
+/// the page knows (the Marketplace's install list, for one).
+pub fn eval_page(port: u16, js: &str) -> Option<String> {
+    let list = get_json(port, "/json")?;
+    let page = list.as_array()?.iter().find(|t| t["url"].as_str().is_some_and(|u| u.contains("xpui")))?;
+    let ws = page["webSocketDebuggerUrl"].as_str()?;
+    let t = Duration::from_millis(3000);
+    let stream = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), t).ok()?;
+    let _ = stream.set_read_timeout(Some(t));
+    let (mut sock, _) = tungstenite::client(ws, stream).ok()?;
+    let msg = serde_json::json!({"id": 1, "method": "Runtime.evaluate", "params": {"expression": js, "awaitPromise": true, "returnByValue": true}}).to_string();
+    sock.send(tungstenite::Message::text(msg)).ok()?;
+    loop {
+        let m = sock.read().ok()?;
+        let tungstenite::Message::Text(txt) = m else { continue };
+        let v: serde_json::Value = serde_json::from_str(txt.as_str()).ok()?;
+        if v["id"].as_u64() == Some(1) {
+            let r = &v["result"]["result"];
+            return Some(r["value"].as_str().map(str::to_string).unwrap_or_else(|| r.to_string()));
+        }
+    }
+}
+
 fn send_once(port: u16, ws: &str, msg: &str) -> bool {
     let t = Duration::from_millis(1500);
     let Ok(stream) = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), t) else {

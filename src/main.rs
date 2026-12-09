@@ -7,6 +7,7 @@ mod bridge;
 mod custom;
 mod glyphs;
 mod engine;
+mod extensions;
 mod icons;
 mod images;
 // The player setup is shared with the setup program, so both do the same thing.
@@ -19,6 +20,7 @@ mod updater;
 use std::path::PathBuf;
 
 fn main() -> eframe::Result {
+    app::init_log();
     app::trace("start");
     let args: Vec<String> = std::env::args().collect();
     let screenshot = args.iter().position(|a| a == "--screenshot").and_then(|i| args.get(i + 1)).map(PathBuf::from);
