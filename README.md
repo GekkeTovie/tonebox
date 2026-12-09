@@ -37,8 +37,8 @@ Measured on Windows 11 while a song plays, as a share of one CPU core:
 ## Requirements
 
 - **OS**: Windows 10/11 (64-bit), or Linux x86-64 (X11/Wayland, built from source via `install-linux.sh`)
-- **Spotify Account** & **Spotify Desktop App** (if Spotify isn't installed on Windows, Tonebox offers to install Spotify's official setup on first launch)
-- **[Spicetify](https://spicetify.app)**: Used by Tonebox to bridge playback, library, themes, and extensions
+- **Spotify Account**: Tonebox plays through your own Spotify account
+- **Spotify Desktop App & [Spicetify](https://spicetify.app)**: Tonebox reads and controls the player through Spicetify. On Windows, `Tonebox-Setup` installs Spotify's normal desktop app (the Microsoft Store version cannot be patched), Spicetify, its patch on Spotify and the Spicetify Marketplace before Tonebox first opens. Tonebox does the same by itself if it is started without that setup, and skips whatever is already there.
 
 ---
 

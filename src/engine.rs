@@ -621,47 +621,20 @@ pub fn spotify_exe(spotify_dir: &std::path::Path) -> Option<std::path::PathBuf> 
     }
 }
 
-/// Downloads Spotify's official installer from Spotify and runs it silently, then re-applies
-/// Spicetify (Tonebox reads the player through it) when its command is there. Blocking: run it on
-/// a thread. Returns a line for the person.
-pub fn install(spicetify_cli: Option<std::path::PathBuf>) -> Result<String, String> {
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = spicetify_cli;
-        return Err(LINUX_INSTALL_HINT.into());
-    }
-    #[cfg(target_os = "windows")]
-    install_windows(spicetify_cli)
+/// Gets the player ready: Spotify's normal desktop app, Spicetify, Spicetify's patch on Spotify and
+/// the Marketplace (`player_setup`, the same code the setup program runs). Everything already
+/// there is skipped, and a failure comes back with its reason. Blocking: run it on a thread.
+/// Returns a line for the person.
+pub fn install(step: &dyn Fn(usize)) -> Result<String, String> {
+    let out = crate::player_setup::prepare(step)?;
+    Ok(match out.warning {
+        Some(w) => format!("{} {w}", out.message),
+        None => out.message,
+    })
 }
 
 /// What to do on Linux, where Spotify comes from the distribution.
-pub const LINUX_INSTALL_HINT: &str = "Install Spotify from your Linux distribution (the spotify or spotify-launcher package, Flatpak com.spotify.Client or Snap), then Spicetify (spicetify.app), and start Tonebox again.";
-
-#[cfg(target_os = "windows")]
-fn install_windows(spicetify_cli: Option<std::path::PathBuf>) -> Result<String, String> {
-    let url = "https://download.scdn.co/SpotifySetup.exe";
-    let dir = std::env::temp_dir().join("tonebox-engine");
-    let _ = std::fs::create_dir_all(&dir);
-    let setup = dir.join("SpotifySetup.exe");
-    let mut resp = ureq::get(url).call().map_err(|e| format!("Couldn't download Spotify's engine: {e}"))?;
-    let bytes = resp.body_mut().with_config().limit(400 * 1024 * 1024).read_to_vec().map_err(|e| format!("Download broke off: {e}"))?;
-    std::fs::write(&setup, bytes).map_err(|e| e.to_string())?;
-    let status = std::process::Command::new(&setup).arg("/silent").status().map_err(|e| format!("Couldn't run the installer: {e}"))?;
-    if !status.success() {
-        return Err(format!("Spotify's installer stopped ({status})."));
-    }
-    // The installer opens Spotify itself; close it so Tonebox can start it hidden.
-    std::thread::sleep(Duration::from_secs(4));
-    stop_unconnected();
-    if let Some(cli) = spicetify_cli {
-        let _ = std::process::Command::new(&cli).args(["backup", "apply", "-q"]).output();
-        std::thread::sleep(Duration::from_secs(2));
-        stop_unconnected();
-        Ok("Spotify's engine is installed and Spicetify is applied.".into())
-    } else {
-        Ok("Spotify's engine is installed. Install Spicetify too, so Tonebox can read the player.".into())
-    }
-}
+pub const LINUX_INSTALL_HINT: &str = crate::player_setup::LINUX_HINT;
 
 /// Keep Spotify's windows hidden. Spotify shows its window again by itself now and then (that was
 /// the grey window behind Tonebox), so a watchdog keeps checking instead of only at start-up.

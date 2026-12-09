@@ -9,6 +9,9 @@ mod glyphs;
 mod engine;
 mod icons;
 mod images;
+// The player setup is shared with the setup program, so both do the same thing.
+#[path = "../shared/player_setup.rs"]
+mod player_setup;
 mod spicetify;
 mod ui_kit;
 mod updater;

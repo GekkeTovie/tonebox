@@ -4,18 +4,24 @@
 //! and (if wanted) a desktop shortcut, and registers it with Windows (Settings > Apps) so it can be
 //! removed like any other app. Run again to update.
 //!
+//! It also gets the player ready before Tonebox first opens: Spotify's normal desktop app, Spicetify,
+//! Spicetify's patch on Spotify and the Spicetify Marketplace (see shared/player_setup.rs). Every
+//! part that is already there is skipped, and a part that fails is shown with its reason.
+//!
 //! - `--uninstall` removes it (Settings > Apps runs this).
 //! - `--silent` does it without a window (`--no-desktop`: Start-menu shortcut only).
+//! - `--check [file]` writes what the player setup would still do, and quits (no changes).
 //! - `--screenshot <file.png> [--page welcome|working|done|failed]` saves a picture of the window
 //!   and quits, changing nothing.
-//!
-//! It never touches Spotify or Spicetify: Tonebox offers to install Spotify itself when it first
-//! opens.
 
 #![windows_subsystem = "windows"]
 
 mod gui;
 mod setup;
+
+// The player setup is shared with Tonebox itself, so both do the same thing.
+#[path = "../../shared/player_setup.rs"]
+pub mod player_setup;
 
 pub const TITLE: &str = "Tonebox Setup";
 
@@ -25,6 +31,14 @@ fn main() {
     let value = |f: &str| args.iter().position(|a| a.eq_ignore_ascii_case(f)).and_then(|i| args.get(i + 1)).cloned();
     let uninstall = has("--uninstall") || has("/uninstall");
     let screenshot = value("--screenshot");
+    // `--check` reports what the player setup would do now. A Windows program has no console of
+    // its own, so the report goes to a file (for support, and for the installer's own tests).
+    if has("--check") {
+        let path = value("--check").filter(|v| !v.starts_with("--")).map(std::path::PathBuf::from).unwrap_or_else(|| std::env::temp_dir().join("tonebox-setup-check.txt"));
+        let report = setup::check_report();
+        let _ = std::fs::write(&path, &report);
+        std::process::exit(if report.contains("ready") { 0 } else { 1 });
+    }
     if screenshot.is_none() && (has("--silent") || has("/s") || has("/silent")) {
         let desktop = !has("--no-desktop");
         let r = if uninstall { setup::uninstall(false, &|_| {}) } else { setup::install(desktop, &|_| {}) };

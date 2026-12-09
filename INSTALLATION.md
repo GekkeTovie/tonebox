@@ -11,28 +11,15 @@ Tonebox is not made by or affiliated with Spotify.
 |---|---|---|
 | How | `Tonebox-Setup-<version>.exe` | `install-linux.sh` (builds from source) |
 | Admin / root rights | not needed | not needed for Tonebox (only to install build tools, if missing) |
-| Spotify app | Tonebox offers to install it on first start | from your distribution (see below) |
-| Spicetify | needed: [spicetify.app](https://spicetify.app) | needed: [spicetify.app](https://spicetify.app) |
+| Spotify app | installed by the setup (Spotify's normal desktop app, not the Store one) | from your distribution (see below) |
+| Spicetify | installed and applied by the setup | needed: [spicetify.app](https://spicetify.app) |
 | Status | tested | builds cleanly, but not yet tested on a Linux desktop (see "Linux notes") |
 
 ---
 
 ## Windows
 
-### 1. Install Spicetify
-
-Tonebox reads and controls the player through [Spicetify](https://spicetify.app). Open
-PowerShell and run the command from
-[spicetify.app/docs/getting-started](https://spicetify.app/docs/getting-started):
-
-```powershell
-iwr -useb https://raw.githubusercontent.com/spicetify/cli/main/install.ps1 | iex
-```
-
-If Spotify itself isn't installed yet, you can do this step after step 2: Tonebox installs the
-Spotify app for you and then applies Spicetify.
-
-### 2. Run the setup
+### Run the setup
 
 1. Download **`Tonebox-Setup-<version>.exe`** (and, if you like, its `.sha256` file) from the
    Releases page.
@@ -47,14 +34,29 @@ Spotify app for you and then applies Spicetify.
    - **Open Tonebox when it's done:** on or off.
 4. Click **Install**.
 
-The first time Tonebox opens, it starts Spotify hidden in the background. If Spotify isn't on
-your computer yet, click **Install the player**: Tonebox downloads Spotify's official installer
-from Spotify and sets it up.
+After Tonebox itself is in place, the setup gets the player ready, so a new install works the first
+time Tonebox opens:
+
+- **Spotify's normal desktop app.** If it isn't on the PC, the setup downloads Spotify's own
+  installer from Spotify and runs it. Spicetify cannot change the Microsoft Store version of
+  Spotify, so the normal app is used; the setup says so when a Store copy is on the PC.
+- **Spicetify**, the tool Tonebox reads and controls the player through.
+- **Spicetify's patch on Spotify.** The setup runs `spicetify backup apply` and then checks that
+  the patch really is on the Spotify that is installed.
+- **The Spicetify Marketplace**, so themes and extensions can be added from inside Spotify.
+
+Every part is skipped when it is already there, so running the setup again (or over an update) is
+safe. When a part fails, the window shows the reason and a **Try again** button, and Tonebox is
+not opened. To see what the player setup would still do, run
+`Tonebox-Setup-<version>.exe --check`: it writes the answer to a file in the temp folder.
+
+The first time Tonebox opens, it starts Spotify hidden in the background.
 
 ### Update
 
 Run a newer `Tonebox-Setup` over the old one. It closes Tonebox (after asking), replaces it and
-keeps your settings, themes and scripts.
+keeps your settings, themes and scripts. It also checks Spotify, Spicetify, their patch and the
+Marketplace, and puts back only what is missing.
 
 ### Uninstall
 

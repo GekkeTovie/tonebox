@@ -1,5 +1,7 @@
 //! What installing and removing Tonebox does, step by step, without any window: the setup window
-//! (gui.rs) and the silent mode both use it.
+//! (gui.rs) and the silent mode both use it. After Tonebox is in place it also gets the player
+//! ready (Spotify, Spicetify, its patch and the Marketplace), so a new person can start Tonebox
+//! and it works.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -167,11 +169,24 @@ fn register(dir: &Path, exe: &Path, uninstaller: &Path) -> Result<(), String> {
 }
 
 /// The steps an install goes through, in order (the window lists them).
-pub const INSTALL_STEPS: &[&str] = &["Closing Tonebox", "Copying Tonebox", "Adding the uninstaller", "Registering with Windows", "Making shortcuts"];
+pub const INSTALL_STEPS: &[&str] = &[
+    "Closing Tonebox",
+    "Copying Tonebox",
+    "Adding the uninstaller",
+    "Registering with Windows",
+    "Making shortcuts",
+    "Installing Spotify",
+    "Installing Spicetify",
+    "Patching Spotify",
+    "Adding the Marketplace",
+];
 pub const UNINSTALL_STEPS: &[&str] = &["Closing Tonebox", "Removing shortcuts", "Unregistering from Windows", "Removing Tonebox", "Tidying up"];
 
 /// Installs (or updates) Tonebox, calling `step(i)` as each of INSTALL_STEPS starts. Returns a
 /// warning when it worked apart from something small.
+///
+/// The player setup comes last: if it fails, Tonebox stays installed and the reason is returned,
+/// so the setup window shows it with Try again instead of opening a Tonebox that can't play.
 pub fn install(desktop: bool, step: &dyn Fn(usize)) -> Result<Option<String>, String> {
     let dir = install_dir();
     let exe = dir.join(EXE_NAME);
@@ -195,7 +210,36 @@ pub fn install(desktop: bool, step: &dyn Fn(usize)) -> Result<Option<String>, St
         // An earlier install may have made one.
         let _ = powershell("$f = [Environment]::GetFolderPath('Desktop'); if ($f) { Remove-Item -LiteralPath (Join-Path $f 'Tonebox.lnk') -Force -ErrorAction SilentlyContinue }");
     }
-    Ok(make_shortcuts(&exe, &dir, desktop).err().map(|e| format!("The shortcuts couldn't be made ({e}). Tonebox is in {}", dir.display())))
+    let mut warning = make_shortcuts(&exe, &dir, desktop).err().map(|e| format!("The shortcuts couldn't be made ({e}). Tonebox is in {}", dir.display()));
+    // What Tonebox plays through, before it first opens. Everything already there is skipped.
+    let prep = crate::player_setup::prepare(&|i| step(5 + i)).map_err(|e| format!("Tonebox is installed, but its player isn't ready: {e}"))?;
+    if let Some(w) = prep.warning {
+        warning = Some(match warning {
+            Some(first) => format!("{first} {w}"),
+            None => w,
+        });
+    }
+    Ok(warning)
+}
+
+/// What the player setup would do right now, as text: what is in place, what is missing, and why.
+pub fn check_report() -> String {
+    let p = crate::player_setup::Player::detect();
+    let mut out = String::new();
+    out.push_str(&format!("Tonebox {VERSION} (installed: {})\n", if is_installed() { "yes" } else { "no" }));
+    out.push_str(&format!("Spotify folder: {}\n", p.spotify_dir.display()));
+    out.push_str(&format!("Spotify (normal desktop app): {}\n", if p.spotify { "yes" } else { "no" }));
+    out.push_str(&format!("Spotify from the Microsoft Store: {}\n", if p.store { "yes (it can't be patched)" } else { "no" }));
+    out.push_str(&format!("Spicetify: {}\n", p.spicetify.as_ref().map(|c| c.display().to_string()).unwrap_or_else(|| "no".into())));
+    out.push_str(&format!("Spotify patched by Spicetify: {}\n", if p.patched { "yes" } else { "no" }));
+    out.push_str(&format!("Patch belongs to this Spotify: {}\n", if p.patch_current { "yes" } else { "no" }));
+    out.push_str(&format!("Marketplace: {}\n", if p.marketplace { "yes" } else { "no" }));
+    let plan: Vec<&str> = p.plan().iter().map(|t| crate::player_setup::STEPS[*t as usize]).collect();
+    out.push_str(&format!("Still to do: {}\n", if plan.is_empty() { "nothing, the player is ready".to_string() } else { plan.join(", ") }));
+    if let Some(problem) = p.problem() {
+        out.push_str(&format!("Reason: {problem}\n"));
+    }
+    out
 }
 
 /// Removes Tonebox, calling `step(i)` as each of UNINSTALL_STEPS starts. Spotify and Spicetify

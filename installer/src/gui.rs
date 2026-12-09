@@ -38,7 +38,7 @@ const ROSE_SOFT: Color32 = Color32::from_rgba_premultiplied(0x1b, 0x0d, 0x0d, 0x
 const R_CARD: f32 = 12.0;
 const R_FIELD: f32 = 6.0;
 
-pub const WINDOW: [f32; 2] = [780.0, 480.0];
+pub const WINDOW: [f32; 2] = [780.0, 520.0];
 const TITLE_BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 
@@ -370,8 +370,8 @@ impl SetupApp {
         match self.page.clone() {
             Page::Welcome => {
                 let (tag, title, text, go) = match self.mode {
-                    Mode::Install => ("Installer", "Install Tonebox", "A light, fast player for your music. It plays through Spotify's own app with your own account, ads included on a free account. If Spotify isn't installed yet, Tonebox offers to install it when it first opens.", "Install"),
-                    Mode::Update => ("Update", "Update Tonebox", "A newer Tonebox replaces the one you have. Your settings, themes and scripts stay as they are.", "Update"),
+                    Mode::Install => ("Installer", "Install Tonebox", "A light, fast player for your music. It plays through Spotify's own app with your own account, ads included on a free account. This also sets up Spotify's normal desktop app, Spicetify, its patch and the Spicetify Marketplace, so everything works the first time Tonebox opens.", "Install"),
+                    Mode::Update => ("Update", "Update Tonebox", "A newer Tonebox replaces the one you have. Your settings, themes and scripts stay as they are. It also checks Spotify, Spicetify, its patch and the Marketplace, and puts back only what is missing.", "Update"),
                     Mode::Uninstall => ("Uninstall", "Remove Tonebox", "Tonebox is removed from this computer. Spotify and Spicetify stay installed.", "Uninstall"),
                 };
                 label(&p, inner.left_top(), Align2::LEFT_TOP, tag, GOLD);
@@ -439,12 +439,15 @@ impl SetupApp {
                 let track = Rect::from_min_size(pos2(inner.left(), inner.top() + 72.0), vec2(inner.width(), 6.0));
                 p.rect_filled(track, 3.0, BORDER_STRONG);
                 p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * frac, 6.0)), 3.0, ACCENT);
-                let card = Rect::from_min_size(pos2(inner.left(), track.bottom() + 22.0), vec2(inner.width(), steps.len() as f32 * 40.0 + 12.0));
+                // Rows share the height that is left above the buttons, so a longer list fits.
+                let top = track.bottom() + 22.0;
+                let row = ((buttons_y - top - 12.0) / steps.len() as f32).clamp(22.0, 40.0);
+                let card = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), steps.len() as f32 * row + 12.0));
                 p.rect_filled(card, R_CARD, SURFACE);
                 p.rect_stroke(card, R_CARD, Stroke::new(1.0, BORDER_SUBTLE), StrokeKind::Inside);
                 let t = self.started.elapsed().as_secs_f32();
                 for (i, s) in steps.iter().enumerate() {
-                    let cy = card.top() + 26.0 + i as f32 * 40.0;
+                    let cy = card.top() + 6.0 + row * (i as f32 + 0.5);
                     let dot = pos2(card.left() + 26.0, cy);
                     let (col, font) = if i < step {
                         p.circle_filled(dot, 9.0, EMERALD_SOFT);

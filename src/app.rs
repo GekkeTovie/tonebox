@@ -18,6 +18,7 @@ use crate::engine;
 use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Evt, Info, PlayerState, SearchResult, Track};
 use crate::icons::{self, Icon};
 use crate::images::Images;
+use crate::player_setup::{self, Player};
 use crate::spicetify::{Palette, SpicetifySetup, font_file};
 use crate::ui_kit::*;
 use crate::updater;
@@ -152,7 +153,8 @@ pub fn boot_engine() -> bool {
         engine::close_orphan(port);
     }
     let open = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(80)).is_ok();
-    if open || !engine::installed(&setup.spotify_path) || engine::spotify_running() {
+    // Without Spicetify's patch Tonebox cannot read Spotify, so it waits instead of starting it.
+    if open || !engine::installed(&setup.spotify_path) || engine::spotify_running() || !Player::detect().patch_current {
         return false;
     }
     let hidden = settings.hide_engine;
@@ -284,6 +286,13 @@ pub struct TonApp {
     mem_at: Instant,
     installing: Arc<AtomicBool>,
     install_msg: Arc<Mutex<Option<String>>>,
+    /// What this computer has for the player: Spotify, Spicetify, its patch, the Marketplace.
+    player: Player,
+    player_at: Instant,
+    /// Which of the player setup's steps runs now.
+    install_step: Arc<Mutex<Option<usize>>>,
+    /// Why the last player setup stopped, until it is tried again.
+    install_error: Arc<Mutex<Option<String>>>,
     port: u16,
     update_check: Option<Arc<Mutex<Option<updater::CheckResult>>>>,
     update_available: Option<updater::ReleaseInfo>,
@@ -381,6 +390,10 @@ impl TonApp {
             mem_at: Instant::now() - Duration::from_secs(60),
             installing: Arc::new(AtomicBool::new(false)),
             install_msg: Arc::new(Mutex::new(None)),
+            player: Player::detect(),
+            player_at: Instant::now(),
+            install_step: Arc::new(Mutex::new(None)),
+            install_error: Arc::new(Mutex::new(None)),
             port,
             update_check: None,
             update_available: None,
@@ -2085,50 +2098,83 @@ impl TonApp {
             ui.add_space(12.0);
             let installing = self.installing.load(Ordering::SeqCst);
             let starting = installing || self.restart_at.is_some() || self.last_launch.is_some_and(|t| t.elapsed() < Duration::from_secs(40));
-            let installed = engine::installed(&self.setup.spotify_path);
-            let (title, body) = match self.conn {
-                _ if installing => ("Installing the player…", "Tonebox is downloading Spotify's official player engine from Spotify and setting it up. This takes a minute; it runs hidden afterwards."),
-                Conn::Searching | Conn::NoPage => ("Starting the player…", "Tonebox is starting Spotify's player engine in the background. Your library appears here in a moment."),
-                _ if starting => ("Starting the player…", "Tonebox is starting Spotify's player engine in the background. Your library appears here in a moment."),
-                _ if !installed && !cfg!(target_os = "windows") => ("Install Spotify first", engine::LINUX_INSTALL_HINT),
-                _ if !installed => (
-                    "Install the player",
-                    "Tonebox plays through Spotify's official engine, so free accounts and their ads keep working (no other player may stream to free accounts). It isn't on this computer yet: Tonebox can download it from Spotify and run it hidden and lean. You'll only ever see Tonebox.",
-                ),
+            let p = self.player.clone();
+            let setup_error = self.install_error.lock().unwrap().clone();
+            let step_now = *self.install_step.lock().unwrap();
+            let (title, body): (String, String) = match self.conn {
+                _ if installing => {
+                    let step = step_now.map(|i| player_setup::STEPS.get(i).copied().unwrap_or("")).unwrap_or("");
+                    ("Setting up the player…".into(), format!("Now: {step}. Tonebox downloads what is missing and patches Spotify. This can take a few minutes; the player runs hidden afterwards."))
+                }
+                // Nothing can play until Spotify, Spicetify and its patch are in place.
+                _ if !p.ready() && cfg!(target_os = "windows") => {
+                    let left: Vec<&str> = p.plan().iter().map(|t| player_setup::STEPS[*t as usize]).collect();
+                    (
+                        if p.store { "Spotify from the Microsoft Store can't be patched".to_string() } else { "Set up the player".to_string() },
+                        format!(
+                            "{} Still to do: {}. Tonebox sets up the normal Spotify desktop app (not the Microsoft Store one) and everything else that is missing; what is already there is left alone.",
+                            p.problem().unwrap_or_else(|| "The player setup isn't finished.".into()),
+                            left.join(", ")
+                        ),
+                    )
+                }
+                Conn::Searching | Conn::NoPage => ("Starting the player…".into(), "Tonebox is starting Spotify's player engine in the background. Your library appears here in a moment.".into()),
+                _ if starting => ("Starting the player…".into(), "Tonebox is starting Spotify's player engine in the background. Your library appears here in a moment.".into()),
+                _ if !p.ready() => ("Install Spotify first".into(), engine::LINUX_INSTALL_HINT.into()),
                 _ if engine::spotify_running() => (
-                    "Spotify is already open on its own",
-                    "Tonebox plays through Spotify's own engine, so your account, the free plan's ads and your Spicetify extensions keep working. The Spotify that's open now wasn't started for Tonebox, so Tonebox can't reach it. Restart it as Tonebox's engine; it runs hidden from then on.",
+                    "Spotify is already open on its own".into(),
+                    "Tonebox plays through Spotify's own engine, so your account, the free plan's ads and your Spicetify extensions keep working. The Spotify that's open now wasn't started for Tonebox, so Tonebox can't reach it. Restart it as Tonebox's engine; it runs hidden from then on.".into(),
                 ),
                 _ => (
-                    "Start the player",
-                    "Tonebox plays through Spotify's own engine, started hidden in the background, so your account, the free plan's ads and your Spicetify extensions keep working. You won't see Spotify's window.",
+                    "Start the player".into(),
+                    "Tonebox plays through Spotify's own engine, started hidden in the background, so your account, the free plan's ads and your Spicetify extensions keep working. You won't see Spotify's window.".into(),
                 ),
             };
             ui.label(egui::RichText::new(title).font(bold(28.0)).color(text));
             ui.add_space(8.0);
             ui.label(egui::RichText::new(body).font(regular(15.0)).color(sub));
             ui.add_space(20.0);
-            if self.conn == Conn::NoPort && !starting {
+            // One button for what has to happen now: the setup, a restart, or a start.
+            if (!p.ready() || self.conn == Conn::NoPort) && !starting {
+                #[derive(Clone, Copy, PartialEq)]
+                enum Next {
+                    Setup,
+                    Restart,
+                    Start,
+                }
+                let next = if !p.ready() && cfg!(target_os = "windows") {
+                    Next::Setup
+                } else if engine::spotify_running() {
+                    Next::Restart
+                } else {
+                    Next::Start
+                };
+                let label = match next {
+                    Next::Setup if setup_error.is_some() => "Try again",
+                    Next::Setup => "Set up the player",
+                    Next::Restart => "Restart Spotify as Tonebox's engine",
+                    Next::Start => "Start the player",
+                };
+                let hover = match next {
+                    Next::Setup => "Installs Spotify's normal desktop app, Spicetify, its patch and the Marketplace. Nothing that is already there is touched.",
+                    Next::Restart => "Closes the Spotify that's open now (it stops playing) and starts it again, hidden.",
+                    Next::Start => "Starts Spotify hidden in the background, ready for Tonebox.",
+                };
+                let w = if label.len() > 20 { 270.0 } else if label.len() > 10 { 170.0 } else { 120.0 };
                 ui.horizontal(|ui| {
-                    let w = if !engine::installed(&self.setup.spotify_path) { 150.0 } else if engine::spotify_running() { 270.0 } else { 140.0 };
                     ui.add_space((ui.available_width() - w).max(0.0) / 2.0);
-                    if !installed && !cfg!(target_os = "windows") {
-                        // Linux: Spotify comes from the distribution; the text above says how.
-                    } else if !installed {
-                        if pill(ui, "Install the player", self.c("button"), on(self.c("button")), None).on_hover_text("Downloads SpotifySetup.exe from Spotify and installs it silently.").clicked() {
-                            self.install_engine();
+                    if pill(ui, label, self.c("button"), on(self.c("button")), None).on_hover_text(hover).clicked() {
+                        match next {
+                            Next::Setup => self.install_engine(),
+                            Next::Restart => self.restart_as_engine(),
+                            Next::Start => self.start_spotify(true),
                         }
-                    } else if engine::spotify_running() {
-                        if pill(ui, "Restart Spotify as Tonebox's engine", self.c("button"), on(self.c("button")), None)
-                            .on_hover_text("Closes the Spotify that's open now (it stops playing) and starts it again, hidden.")
-                            .clicked()
-                        {
-                            self.restart_as_engine();
-                        }
-                    } else if pill(ui, "Start the player", self.c("button"), on(self.c("button")), None).clicked() {
-                        self.start_spotify(true);
                     }
                 });
+                if let Some(e) = &setup_error {
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new(e).font(regular(13.0)).color(self.c("notification-error")));
+                }
                 ui.add_space(12.0);
                 ui.label(
                     egui::RichText::new(format!(
@@ -2169,16 +2215,28 @@ impl TonApp {
         self.notify("Restarting Spotify as Tonebox's engine…");
     }
 
+    /// Sets up Spotify, Spicetify, its patch and the Marketplace (the same steps Tonebox Setup
+    /// runs), showing which step is busy and keeping a failure for the card's Try again.
     fn install_engine(&mut self) {
         if self.installing.swap(true, Ordering::SeqCst) {
             return;
         }
         let busy = self.installing.clone();
         let msg = self.install_msg.clone();
-        let cli = self.setup.cli.clone();
+        let step_slot = self.install_step.clone();
+        let err_slot = self.install_error.clone();
+        *err_slot.lock().unwrap() = None;
         std::thread::spawn(move || {
-            let r = engine::install(cli);
-            *msg.lock().unwrap() = Some(r.unwrap_or_else(|e| e));
+            let step = |i: usize| *step_slot.lock().unwrap() = Some(i);
+            let r = engine::install(&step);
+            *step_slot.lock().unwrap() = None;
+            match r {
+                Ok(m) => *msg.lock().unwrap() = Some(m),
+                Err(e) => {
+                    *err_slot.lock().unwrap() = Some(e.clone());
+                    *msg.lock().unwrap() = Some(format!("The player setup stopped: {e}"));
+                }
+            }
             busy.store(false, Ordering::SeqCst);
         });
     }
@@ -2225,9 +2283,15 @@ impl TonApp {
             self.cache_at = now;
             self.save_cache();
         }
+        // What the computer has for the player, so the card can tell what is missing.
+        if self.player_at.elapsed() >= Duration::from_secs(2) {
+            self.player_at = now;
+            self.player = Player::detect();
+        }
         let done = self.install_msg.lock().unwrap().take();
         if let Some(m) = done {
             self.setup = SpicetifySetup::load();
+            self.player = Player::detect();
             self.notify(m);
             self.last_launch = None;
         }
@@ -2238,6 +2302,7 @@ impl TonApp {
             && !self.installing.load(Ordering::SeqCst)
             && self.last_launch.is_none_or(|t| t.elapsed() > Duration::from_secs(30))
             && engine::installed(&self.setup.spotify_path)
+            && self.player.patch_current
             && !engine::spotify_running()
         {
             self.start_spotify(true);
