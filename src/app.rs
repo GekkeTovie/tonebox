@@ -20,6 +20,7 @@ use crate::icons::{self, Icon};
 use crate::images::Images;
 use crate::spicetify::{Palette, SpicetifySetup, font_file};
 use crate::ui_kit::*;
+use crate::updater;
 
 /// Volume change per mouse-wheel notch over the volume bar (5%, half the Ctrl+arrow step).
 const VOLUME_WHEEL_STEP: f32 = 0.05;
@@ -79,10 +80,14 @@ struct Settings {
     custom_css: bool,
     /// Run the person's own custom.js in the engine.
     custom_js: bool,
+    /// Automatically check GitHub Releases for newer Tonebox versions on startup.
+    auto_check_updates: bool,
+    /// Version tag the user chose to skip prompting for on startup.
+    skipped_version: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false }
+        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new() }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring.
@@ -280,6 +285,12 @@ pub struct TonApp {
     installing: Arc<AtomicBool>,
     install_msg: Arc<Mutex<Option<String>>>,
     port: u16,
+    update_check: Option<Arc<Mutex<Option<updater::CheckResult>>>>,
+    update_available: Option<updater::ReleaseInfo>,
+    update_status: String,
+    update_dialog_open: bool,
+    update_download: Option<Arc<Mutex<updater::DownloadProgress>>>,
+    update_setup_launched: bool,
 }
 
 impl TonApp {
@@ -371,6 +382,12 @@ impl TonApp {
             installing: Arc::new(AtomicBool::new(false)),
             install_msg: Arc::new(Mutex::new(None)),
             port,
+            update_check: None,
+            update_available: None,
+            update_status: format!("Tonebox v{}", updater::CURRENT_VERSION),
+            update_dialog_open: false,
+            update_download: None,
+            update_setup_launched: false,
         };
         if booted {
             app.engine_owned = true;
@@ -386,6 +403,10 @@ impl TonApp {
         });
         if app.screenshot.is_none() {
             engine::start_watchdog();
+            if app.settings.auto_check_updates {
+                app.update_status = "Checking GitHub for updates…".into();
+                app.update_check = Some(updater::spawn_check(cc.egui_ctx.clone(), false));
+            }
         }
         // Last session: draw it straight away; the engine's live data replaces it.
         if let Some(c) = std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str::<SessionCache>(&t).ok()) {
@@ -735,6 +756,157 @@ impl TonApp {
         p.min(self.state.dur.max(0.0))
     }
 
+    fn poll_updates(&mut self) {
+        let check_res = self
+            .update_check
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|mut g| g.take()));
+        if let Some(res) = check_res {
+            self.update_check = None;
+            match res.outcome {
+                updater::CheckOutcome::UpdateAvailable(rel) => {
+                    self.update_status = format!("Update v{} available on GitHub", rel.version);
+                    let skipped = self.settings.skipped_version == rel.version;
+                    if res.manual || !skipped {
+                        self.update_dialog_open = true;
+                    }
+                    self.update_available = Some(rel);
+                }
+                updater::CheckOutcome::UpToDate { latest } => {
+                    self.update_status = format!("Up to date (v{} · latest v{})", updater::CURRENT_VERSION, latest);
+                    if res.manual {
+                        self.notice = Some((format!("Tonebox v{} is up to date", updater::CURRENT_VERSION), Instant::now()));
+                    }
+                }
+                updater::CheckOutcome::Error(err) => {
+                    self.update_status = err.clone();
+                    if res.manual {
+                        self.notice = Some((err, Instant::now()));
+                    }
+                }
+            }
+        }
+        let dl_snap = self.update_download.as_ref().and_then(|s| s.lock().ok().map(|g| g.clone()));
+        if let Some(dl) = dl_snap {
+            if dl.finished && dl.succeeded && !self.update_setup_launched {
+                self.update_setup_launched = true;
+                if let Some(path) = dl.file_path {
+                    match updater::launch_installer(&path) {
+                        Ok(()) => {
+                            self.update_dialog_open = false;
+                            self.notice = Some(("Tonebox Setup started — follow the installer to finish updating.".into(), Instant::now()));
+                        }
+                        Err(err) => {
+                            self.update_download = None;
+                            self.update_setup_launched = false;
+                            self.notice = Some((err, Instant::now()));
+                        }
+                    }
+                }
+            } else if dl.finished && !dl.succeeded {
+                self.update_download = None;
+                self.update_setup_launched = false;
+                if let Some(err) = dl.error {
+                    self.notice = Some((err, Instant::now()));
+                }
+            }
+        }
+    }
+
+    fn update_dialog(&mut self, ctx: &egui::Context) {
+        if !self.update_dialog_open {
+            return;
+        }
+        let Some(rel) = self.update_available.clone() else {
+            self.update_dialog_open = false;
+            return;
+        };
+        let dl = self.update_download.as_ref().and_then(|s| s.lock().ok().map(|g| g.clone()));
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let card = self.c("main-elevated");
+        let accent = self.c("button");
+        let mut close = false;
+        let mut start_dl = false;
+        let mut skip_ver = false;
+        let mut cancel_dl = false;
+        let modal = egui::Modal::new(egui::Id::unique("tonebox-update"))
+            .frame(Frame::new().fill(card).corner_radius(8).inner_margin(Margin::same(24)))
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                ui.label(egui::RichText::new(&rel.title).font(bold(20.0)).color(text));
+                ui.add_space(4.0);
+                let meta = if rel.published_at.is_empty() {
+                    format!("Installed v{}  →  v{}", updater::CURRENT_VERSION, rel.version)
+                } else {
+                    format!("Installed v{}  →  v{}  ·  {}", updater::CURRENT_VERSION, rel.version, rel.published_at)
+                };
+                ui.label(egui::RichText::new(meta).font(regular(13.0)).color(sub));
+                ui.add_space(12.0);
+                if !rel.changelog.is_empty() {
+                    egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+                        ui.add(egui::Label::new(egui::RichText::new(&rel.changelog).font(regular(13.0)).color(text)).wrap());
+                    });
+                    ui.add_space(12.0);
+                }
+                if let Some(ref d) = dl {
+                    ui.label(egui::RichText::new(&d.phase).font(regular(13.0)).color(text));
+                    ui.add_space(6.0);
+                    ui.add(egui::ProgressBar::new(d.frac()).show_percentage());
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if d.running && ui.button("Cancel").clicked() {
+                            cancel_dl = true;
+                        }
+                    });
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new("Downloads Tonebox Setup from GitHub, verifies its SHA-256 checksum, and runs the installer.").font(regular(12.0)).color(sub)).wrap());
+                    ui.add_space(16.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        #[cfg(target_os = "windows")]
+                        {
+                            let can_dl = rel.installer_url.is_some();
+                            let main = egui::Button::new(egui::RichText::new("Download & Run Setup").font(bold(14.0)).color(on(accent))).fill(accent).corner_radius(16).min_size(vec2(0.0, 32.0));
+                            if ui.add_enabled(can_dl, main).clicked() {
+                                start_dl = true;
+                            }
+                        }
+                        if ui.button("Later").clicked() {
+                            close = true;
+                        }
+                        if ui.button("Skip version").clicked() {
+                            skip_ver = true;
+                        }
+                        if ui.button("GitHub").clicked() {
+                            updater::open_url(&rel.html_url);
+                        }
+                    });
+                }
+            });
+        if modal.should_close() && dl.as_ref().is_none_or(|d| !d.running) {
+            close = true;
+        }
+        if cancel_dl {
+            if let Some(slot) = &self.update_download {
+                if let Ok(mut g) = slot.lock() {
+                    g.cancelled = true;
+                }
+            }
+        }
+        if start_dl {
+            self.update_setup_launched = false;
+            self.update_download = Some(updater::spawn_download_and_verify(ctx.clone(), rel.clone()));
+        }
+        if skip_ver {
+            self.settings.skipped_version = rel.version;
+            self.save_settings();
+            self.update_dialog_open = false;
+        } else if close {
+            self.update_dialog_open = false;
+        }
+    }
+
     /// Hands the text an event will show to the fallback fonts, so other scripts get a font.
     fn see_text(&mut self, e: &Evt) {
         let g = &mut self.glyphs;
@@ -792,6 +964,7 @@ impl TonApp {
     }
 
     fn pump(&mut self, ctx: &egui::Context) {
+        self.poll_updates();
         while let Ok(e) = self.bridge.rx.try_recv() {
             self.see_text(&e);
             match e {
@@ -1256,7 +1429,8 @@ impl TonApp {
         }
 
         // Right side: Spicetify page, Spotify window, account.
-        let right = Rect::from_min_max(pos2(rect.right() - if self.script_buttons.is_empty() { 260.0 } else { 330.0 }, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
+        let extra_w = if self.update_available.is_some() { 116.0 } else { 0.0 };
+        let right = Rect::from_min_max(pos2(rect.right() - (if self.script_buttons.is_empty() { 260.0 } else { 330.0 }) - extra_w, rect.top()), pos2(rect.right() - 12.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let initial = self.info.as_ref().and_then(|i| i.user.chars().next()).unwrap_or('?').to_uppercase().to_string();
@@ -1284,6 +1458,16 @@ impl TonApp {
             let pal_resp = icon_button(ui, Icon::Palette, 32.0, 0.6, if self.route == Route::Spicetify { self.c("accent") } else { sub }, text, true).on_hover_text("Spicetify themes and extensions");
             if pal_resp.clicked() {
                 self.go(Route::Spicetify);
+            }
+            if let Some(rel) = self.update_available.clone() {
+                let lbl = format!("Update v{}", rel.version);
+                let btn = egui::Button::new(egui::RichText::new(lbl).font(bold(12.0)).color(on(self.c("accent"))))
+                    .fill(self.c("accent"))
+                    .corner_radius(14)
+                    .min_size(vec2(0.0, 26.0));
+                if ui.add(btn).on_hover_text("New Tonebox release available on GitHub").clicked() {
+                    self.update_dialog_open = true;
+                }
             }
             // Connection dot.
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
@@ -2536,6 +2720,30 @@ impl TonApp {
                 }
             });
             ui.add_space(28.0);
+            section(ui, pad, "Tonebox updates", "Tonebox checks GitHub Releases (GekkeTovie/tonebox), verifies the SHA-256 checksum, and runs Tonebox Setup so your settings stay intact.", text, sub);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                let checking = self.update_check.is_some();
+                if pill(ui, if checking { "Checking…" } else { "Check for updates" }, self.c("button"), on(self.c("button")), None).clicked() && !checking {
+                    self.update_status = "Checking GitHub for updates…".into();
+                    self.update_check = Some(updater::spawn_check(ui.ctx().clone(), true));
+                }
+                if let Some(rel) = self.update_available.clone() {
+                    if pill(ui, &format!("Install v{}", rel.version), self.c("accent"), on(self.c("accent")), None).clicked() {
+                        self.update_dialog_open = true;
+                    }
+                }
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(&self.update_status).font(regular(13.0)).color(sub));
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                if ui.checkbox(&mut self.settings.auto_check_updates, "Check for Tonebox updates on startup").changed() {
+                    self.save_settings();
+                }
+            });
+            ui.add_space(28.0);
             section(ui, pad, "Ads", "On the free plan Spotify plays its ads in its own engine. Tonebox never skips, mutes or hides that audio; during an ad it shows a plain \"Advertisement\" line instead of the ad's pictures.", text, sub);
             ui.add_space(40.0);
         });
@@ -3168,6 +3376,7 @@ impl eframe::App for TonApp {
         });
 
         self.dup_dialog(&ctx);
+        self.update_dialog(&ctx);
 
         // Drag ghost: the song being dragged follows the pointer, like Spotify's own.
         if let Some(d) = egui::DragAndDrop::payload::<DragSongs>(&ctx) {

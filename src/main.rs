@@ -11,6 +11,7 @@ mod icons;
 mod images;
 mod spicetify;
 mod ui_kit;
+mod updater;
 
 use std::path::PathBuf;
 
