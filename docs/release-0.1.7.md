@@ -9,6 +9,7 @@
 **Nederlandse uitleg per extensie**
 - Alle veertien extensies die Tonebox kent hebben een korte uitleg in het Nederlands: wat hij doet, en wat hij met je Spotify verandert.
 - Een Marketplace-extensie zoals een adblocker krijgt gewoon **Install**, net als elke andere. Tonebox levert die code niet mee en zet hem niet zelf aan: jij drukt op de knop, dus jij kiest. Zonder Marketplace-link op je pc zegt de knop dat je hem in de Marketplace van Spotify moet openen.
+- Onder de uitleg van de adblocker staat een **Let op**-regel: hij hoort bij de Spicetify Marketplace, niet bij Tonebox, en jij beslist of je hem installeert.
 
 **WebNowPlaying werkt weer**
 - De versie die Spicetify meelevert heeft een reconnect-lus die op 0 ms blijft hangen, sluit de oude verbinding nooit, zoekt naar een percentage in plaats van milliseconden en stuurt bij het starten niets.

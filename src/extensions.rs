@@ -142,6 +142,16 @@ pub const KNOWN: &[Known] = &[
     },
 ];
 
+/// A warning Tonebox shows in a row when the choice needs care. An adblocker comes from the
+/// Spicetify Marketplace, not from Tonebox: the person decides whether to install it.
+pub fn notice(file: &str) -> Option<&'static str> {
+    if file == "adblock.js" {
+        Some("Let op: dit is een extensie uit de Spicetify Marketplace, geen onderdeel van Tonebox. Hij blokkeert advertenties en verandert je account; jij beslist of je hem installeert.")
+    } else {
+        None
+    }
+}
+
 /// Tonebox's own WebNowPlaying adapter, kept next to this source and installed when the person
 /// asks for it. Written for Tonebox under its MIT licence; no other adapter is copied.
 pub const WEB_NOWPLAYING: &str = include_str!("../extensions/webnowplaying.js");
@@ -186,6 +196,8 @@ pub struct Row {
     pub origin: Origin,
     /// Tonebox carries its own file for this one.
     pub bundled: bool,
+    /// A warning shown under the Dutch summary, when the choice needs care.
+    pub notice: Option<&'static str>,
     /// The file on disk is the stock one, while Tonebox carries a better version.
     pub stale: bool,
     /// Where the Marketplace took this file from, when it installed it there.
@@ -240,6 +252,7 @@ pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, Str
             summary: k.map(|k| k.summary.to_string()).unwrap_or_else(|| description.to_string()),
             origin: k.map(|k| k.origin).unwrap_or(Origin::Marketplace),
             bundled: own.is_some(),
+            notice: notice(file),
             stale,
             url,
         }
@@ -421,6 +434,8 @@ mod tests {
         assert!(row.fixable(), "the Marketplace link must make Install work");
         assert!(!row.bundled, "Tonebox does not carry an adblocker of its own");
         assert!(row.summary.contains("advertenties") && row.summary.contains("jij kiest"), "the row says what it changes and who decides");
+        let note = row.notice.expect("the row warns about the choice");
+        assert!(note.contains("Spicetify Marketplace") && note.contains("jij beslist"), "the warning names the source and the choice");
     }
 
     /// The Marketplace alone can name an extension: its row offers Install even when Spicetify's

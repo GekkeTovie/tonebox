@@ -2960,6 +2960,10 @@ impl TonApp {
                                         ui.label(egui::RichText::new(word).font(regular(11.0)).color(colour));
                                     });
                                     ui.add(egui::Label::new(egui::RichText::new(&r.summary).font(regular(13.0)).color(sub)).wrap());
+                                    if let Some(note) = r.notice {
+                                        ui.add_space(2.0);
+                                        ui.add(egui::Label::new(egui::RichText::new(note).font(regular(12.0)).italics().color(with_alpha(text, 0.75))).wrap());
+                                    }
                                     ui.label(egui::RichText::new(&r.file).font(mono(10.0)).color(with_alpha(sub, 0.55)));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
