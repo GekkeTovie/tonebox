@@ -94,6 +94,9 @@ and on: `extensions` in the config ends with `webnowplaying.js`.
   `spicetify apply`, and the page then showed **On in Spotify** with no Update button.
 - With the receiver stopped, the adapter reported 5 attempts and one error, then reconnected when
   the receiver came back: backoff, not a hot loop.
+- After the installed copy was refreshed to the final file and Spotify started cold, the page
+  reported `{"connected":true,"revision":"1","attempts":1,"lastError":""}`: first try, no
+  error, and the same full state arrived.
 
 ## What it costs
 
