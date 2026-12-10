@@ -392,11 +392,34 @@ pub fn spotify_running() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        // Linux: any process whose name is `spotify`.
-        std::fs::read_dir("/proc").into_iter().flatten().flatten().any(|e| {
-            e.file_name().to_string_lossy().bytes().all(|b| b.is_ascii_digit()) && std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "spotify")
-        })
+        !linux_spotify_pids().is_empty()
     }
+}
+
+/// Every process named `spotify` (a Snap and a Flatpak copy run one too).
+#[cfg(not(target_os = "windows"))]
+fn linux_spotify_pids() -> Vec<u32> {
+    let mut pids = vec![];
+    let Ok(dir) = std::fs::read_dir("/proc") else { return pids };
+    for e in dir.flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else { continue };
+        if std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == "spotify") {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// A process's memory in bytes: `VmRSS` from `/proc/<pid>/status`, the closest thing to Windows'
+/// working set. A process that ended in the meantime counts as nothing.
+#[cfg(not(target_os = "windows"))]
+fn linux_rss(pid: u32) -> u64 {
+    let Ok(text) = std::fs::read_to_string(format!("/proc/{pid}/status")) else { return 0 };
+    text.lines()
+        .find_map(|l| l.strip_prefix("VmRSS:"))
+        .and_then(|v| v.split_whitespace().next())
+        .and_then(|kb| kb.parse::<u64>().ok())
+        .map_or(0, |kb| kb * 1024)
 }
 
 /// Asks the running engine to quit cleanly over its debugging port (Browser.close), so the
@@ -521,7 +544,10 @@ pub fn memory() -> (usize, f32, f32) {
     }
     #[cfg(not(target_os = "windows"))]
     {
-        (0, 0.0, 0.0)
+        let pids = linux_spotify_pids();
+        let total: u64 = pids.iter().map(|p| linux_rss(*p)).sum();
+        let own = linux_rss(std::process::id());
+        (pids.len(), total as f32 / 1048576.0, own as f32 / 1048576.0)
     }
 }
 
@@ -621,6 +647,7 @@ pub const LINUX_SPOTIFY_DIRS: &[&str] = &[
     "/usr/lib/spotify",
     "/snap/spotify/current/usr/share/spotify",
     "/var/lib/flatpak/app/com.spotify.Client/current/active/files/extra/share/spotify",
+    "/var/lib/flatpak/app/com.spotify.Client/x86_64/stable/active/files/extra/share/spotify",
 ];
 
 /// Spotify's program: `Spotify.exe` in its folder on Windows; on Linux `spotify` in its folder,
@@ -637,8 +664,16 @@ pub fn spotify_exe(spotify_dir: &std::path::Path) -> Option<std::path::PathBuf> 
         in_dir(spotify_dir)
             .or_else(|| LINUX_SPOTIFY_DIRS.iter().find_map(|d| in_dir(std::path::Path::new(d))))
             .or_else(|| {
+                // The per-user installs: Flatpak and Arch's `spotify-launcher` keep Spotify in the
+                // person's own folder.
                 let home = std::env::var_os("HOME").map(std::path::PathBuf::from)?;
-                in_dir(&home.join(".local/share/flatpak/app/com.spotify.Client/current/active/files/extra/share/spotify"))
+                [
+                    ".local/share/flatpak/app/com.spotify.Client/current/active/files/extra/share/spotify",
+                    ".local/share/flatpak/app/com.spotify.Client/x86_64/stable/active/files/extra/share/spotify",
+                    ".local/share/spotify-launcher/install/usr/share/spotify",
+                ]
+                .iter()
+                .find_map(|d| in_dir(&home.join(d)))
             })
             .or_else(|| std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).find_map(|d| in_dir(&d))))
     }
@@ -809,6 +844,19 @@ pub fn already_running() -> bool {
     }
     #[cfg(not(target_os = "windows"))]
     {
+        // Linux has no named mutex: a pid file in the per-user runtime folder does the same job.
+        // A file left behind by a crash is ignored, because its process is gone.
+        let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+        let file = dir.join("tonebox.pid");
+        let alive = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|c| c.trim() == "tonebox");
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                if pid != std::process::id() && alive(pid) {
+                    return true;
+                }
+            }
+        }
+        let _ = std::fs::write(&file, std::process::id().to_string());
         false
     }
 }

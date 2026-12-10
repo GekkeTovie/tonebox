@@ -67,10 +67,18 @@ pub struct Outcome {
 impl Player {
     /// Reads the real folders of this computer.
     pub fn detect() -> Player {
-        Player::at(&env_path("APPDATA"), &env_path("LOCALAPPDATA"))
+        #[cfg(windows)]
+        {
+            Player::at(&env_path("APPDATA"), &env_path("LOCALAPPDATA"))
+        }
+        #[cfg(not(windows))]
+        {
+            Player::linux()
+        }
     }
 
     /// The same reading against given folders, so a test can use its own.
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub fn at(appdata: &Path, local: &Path) -> Player {
         let config = appdata.join("spicetify").join("config-xpui.ini");
         // Spicetify's own `spotify_path` wins: Spotify can also be installed somewhere else (Scoop).
@@ -144,11 +152,103 @@ impl Player {
     }
 }
 
+/// Where Linux packages put Spotify's program: the distribution package (and the AUR), Snap and
+/// Flatpak.
+#[cfg(not(windows))]
+pub const LINUX_SPOTIFY_DIRS: &[&str] = &[
+    "/opt/spotify",
+    "/usr/share/spotify",
+    "/usr/lib/spotify",
+    "/snap/spotify/current/usr/share/spotify",
+    "/var/lib/flatpak/app/com.spotify.Client/current/active/files/extra/share/spotify",
+    "/var/lib/flatpak/app/com.spotify.Client/x86_64/stable/active/files/extra/share/spotify",
+];
+
+#[cfg(not(windows))]
+impl Player {
+    /// The same reading on Linux, where nothing lives in `%APPDATA%`: Spicetify's config and its
+    /// folders are in `$XDG_CONFIG_HOME/spicetify` (usually `~/.config/spicetify`), its command is
+    /// in `~/.spicetify` or on the PATH, and Spotify's folder comes from Spicetify's own
+    /// `spotify_path` or from wherever its package put it. The patch is read the same way as on
+    /// Windows: Spotify's `Apps/xpui` folder is the patched copy, and `xpui.spa` is the file
+    /// Spotify itself ships. A Microsoft Store copy does not exist here.
+    pub fn linux() -> Player {
+        let config_dir = linux_config_dir();
+        let spicetify_dir = config_dir.join("spicetify");
+        let config = spicetify_dir.join("config-xpui.ini");
+        let has_program = |d: &Path| d.join("spotify").is_file();
+        let spotify_dir = config_value(&config, "Setting", "spotify_path")
+            .map(PathBuf::from)
+            .map(expand_home)
+            .filter(|d| has_program(d))
+            .or_else(|| LINUX_SPOTIFY_DIRS.iter().map(PathBuf::from).find(|d| has_program(d)))
+            .or_else(|| {
+                // The per-user installs: Flatpak and Arch's `spotify-launcher` keep Spotify in the
+                // person's own folder.
+                [
+                    ".local/share/flatpak/app/com.spotify.Client/current/active/files/extra/share/spotify",
+                    ".local/share/flatpak/app/com.spotify.Client/x86_64/stable/active/files/extra/share/spotify",
+                    ".local/share/spotify-launcher/install/usr/share/spotify",
+                ]
+                .iter()
+                .map(|d| home_dir().join(d))
+                .find(|d| has_program(d))
+            })
+            .unwrap_or_else(|| PathBuf::from(LINUX_SPOTIFY_DIRS[0]));
+        let exe = spotify_dir.join("spotify");
+        let apps = spotify_dir.join("Apps");
+        let spotify = exe.is_file() || on_path("spotify").is_some();
+        let patched = apps.join("xpui").is_dir() && !apps.join("xpui.spa").is_file() && config_value(&config, "Backup", "version").is_some();
+        // Spicetify writes its record after Spotify's own files, so an older record means Spotify
+        // was updated since (the package manager rewrote its program).
+        let patch_current = patched && mtime(&exe).zip(mtime(&apps.join("xpui"))).is_none_or(|(exe, patched)| patched >= exe);
+        Player {
+            spotify_dir,
+            spotify,
+            store: false,
+            spicetify: Some(home_dir().join(".spicetify").join("spicetify")).filter(|p| p.is_file()).or_else(|| on_path("spicetify")),
+            marketplace: spicetify_dir.join("CustomApps").join("marketplace").join("index.js").is_file(),
+            patched,
+            patch_current,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// `~/.config`, unless `XDG_CONFIG_HOME` says where it is.
+#[cfg(not(windows))]
+fn linux_config_dir() -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home_dir().join(".config"))
+}
+
+/// Spicetify's `spotify_path` may start with `~`.
+#[cfg(not(windows))]
+fn expand_home(p: PathBuf) -> PathBuf {
+    match p.strip_prefix("~") {
+        Ok(rest) => home_dir().join(rest),
+        Err(_) => p,
+    }
+}
+
+#[cfg(not(windows))]
+fn on_path(name: &str) -> Option<PathBuf> {
+    std::env::var_os("PATH").and_then(|p| std::env::split_paths(&p).map(|d| d.join(name)).find(|c| c.is_file()))
+}
+
 /// Does everything the plan still needs, calling `step(i)` as each of `STEPS` starts.
 /// Blocking (a first install downloads Spotify): run it on its own thread.
 pub fn prepare(step: &dyn Fn(usize)) -> Result<Outcome, String> {
     #[cfg(not(windows))]
     {
+        // On Linux the distribution installs Spotify and Spicetify, so there is nothing to download
+        // here; the reason Tonebox cannot read the player is named instead.
         let _ = step;
         Err(LINUX_HINT.into())
     }

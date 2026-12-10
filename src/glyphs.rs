@@ -106,8 +106,7 @@ pub fn shared_font(path: &std::path::Path) -> Option<&'static [u8]> {
     Some(f.bytes())
 }
 
-/// Windows fonts to look in, in order: symbols first, then the scripts by how common they are in
-/// music titles. Each is (file, face in the file).
+#[cfg(target_os = "windows")]
 const CANDIDATES: &[(&str, u32)] = &[
     ("seguisym.ttf", 0),
     ("YuGothM.ttc", 0),
@@ -132,13 +131,66 @@ const CANDIDATES: &[(&str, u32)] = &[
     ("seguiemj.ttf", 0),
 ];
 
+/// On Linux the font packages put their files anywhere under the font folders, and their names
+/// differ per distribution, so the files are looked up by name in whatever is installed.
+#[cfg(not(target_os = "windows"))]
+const CANDIDATES: &[(&str, u32)] = &[
+    ("NotoSansSymbols2-Regular.ttf", 0),
+    ("Symbola.ttf", 0),
+    ("NotoSansCJK-Regular.ttc", 0),
+    ("NotoSansSC-Regular.otf", 0),
+    ("NotoSansJP-Regular.otf", 0),
+    ("NotoSansKR-Regular.otf", 0),
+    ("NotoSansThai-Regular.ttf", 0),
+    ("NotoSansDevanagari-Regular.ttf", 0),
+    ("NotoSansArabic-Regular.ttf", 0),
+    ("DejaVuSans.ttf", 0),
+];
+
+#[cfg(target_os = "windows")]
 fn font_dirs() -> Vec<PathBuf> {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     vec![PathBuf::from(windir).join("Fonts"), dirs::data_local_dir().unwrap_or_default().join(r"Microsoft\Windows\Fonts")]
 }
 
+#[cfg(target_os = "windows")]
 fn find(file: &str) -> Option<PathBuf> {
     font_dirs().into_iter().map(|d| d.join(file)).find(|p| p.exists())
+}
+
+/// Every font file under the system's font folders, read once.
+#[cfg(not(target_os = "windows"))]
+fn find(file: &str) -> Option<PathBuf> {
+    static INDEX: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let files = INDEX.get_or_init(|| {
+        let mut roots = vec![PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")];
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            roots.push(home.join(".local/share/fonts"));
+            roots.push(home.join(".fonts"));
+        }
+        let mut out = vec![];
+        for r in roots {
+            walk_fonts(&r, 0, &mut out);
+        }
+        out
+    });
+    files.iter().find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(file))).cloned()
+}
+
+#[cfg(not(target_os = "windows"))]
+fn walk_fonts(dir: &std::path::Path, depth: u32, out: &mut Vec<PathBuf>) {
+    if depth > 4 {
+        return;
+    }
+    let Ok(entry) = std::fs::read_dir(dir) else { return };
+    for e in entry.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            walk_fonts(&p, depth + 1, out);
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("otf") || x.eq_ignore_ascii_case("ttc")) {
+            out.push(p);
+        }
+    }
 }
 
 /// Characters that never need a glyph (controls, joiners, variation selectors, tags).
@@ -244,6 +296,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(target_os = "windows")]
     fn finds_fonts_for_japanese_and_korean() {
         let mut f = Fallbacks::default();
         f.see("大谷智哉 · ひらがな · 한국어 · ★");
@@ -260,5 +313,25 @@ mod tests {
         // Nothing new to look at: no more work.
         f.see("大谷");
         assert!(!f.poll(base));
+    }
+
+    /// Linux has whatever its font packages installed: the test asks for a symbol and says what it
+    /// found, skipping only on a system with no fallback font at all.
+    #[test]
+    #[cfg(not(target_os = "windows"))]
+    fn finds_a_fallback_font_for_a_symbol() {
+        if find("DejaVuSans.ttf").is_none() && find("NotoSansSymbols2-Regular.ttf").is_none() {
+            eprintln!("no fallback font installed here; nothing to look for");
+            return;
+        }
+        let mut f = Fallbacks::default();
+        f.see("★ ☃");
+        assert!(!f.poll(None));
+        let t0 = std::time::Instant::now();
+        while !f.poll(None) {
+            assert!(t0.elapsed().as_secs() < 30, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!f.extras.is_empty(), "no fallback font was added");
     }
 }

@@ -724,6 +724,27 @@ fn keep(pending: &mut Vec<Cmd>, c: Cmd) {
     pending.push(c);
 }
 
+/// Spotify's program as a command. A Snap and a Flatpak copy only run through their own runner
+/// (`snap run spotify`, `flatpak run com.spotify.Client`): the file inside their sandbox folder
+/// cannot be started on its own and would miss its sandbox.
+fn spotify_command(exe: &std::path::Path) -> std::process::Command {
+    #[cfg(not(target_os = "windows"))]
+    {
+        let path = exe.to_string_lossy();
+        if path.starts_with("/snap/") {
+            let mut c = std::process::Command::new("snap");
+            c.args(["run", "spotify"]);
+            return c;
+        }
+        if path.contains("/flatpak/") {
+            let mut c = std::process::Command::new("flatpak");
+            c.args(["run", "com.spotify.Client"]);
+            return c;
+        }
+    }
+    std::process::Command::new(exe)
+}
+
 /// `hidden` starts it with its first window already hidden (no flash on screen, measured as fast
 /// as a normal start); `minimized` starts it in the taskbar instead.
 /// Starts Spotify as Tonebox's engine, as Tonebox's own child process. With `tie` it closes
@@ -732,7 +753,7 @@ pub fn launch_spotify(spotify_dir: &std::path::Path, flags: &[String], minimized
     let Some(exe) = crate::engine::spotify_exe(spotify_dir) else {
         return Err(format!("Spotify wasn't found in {}", spotify_dir.display()));
     };
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = spotify_command(&exe);
     let mut flags = flags.to_vec();
     if !flags.iter().any(|f| f.starts_with("--remote-debugging-port")) {
         flags.push(format!("--remote-debugging-port={DEFAULT_PORT}"));

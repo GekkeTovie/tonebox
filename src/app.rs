@@ -2687,7 +2687,7 @@ impl TonApp {
                 ui.add_space(12.0);
                 if ui.add(egui::Button::new(egui::RichText::new("Open folder").font(regular(13.0)).color(text)).frame(false)).clicked() {
                     let _ = std::fs::create_dir_all(custom::dir());
-                    let _ = std::process::Command::new("explorer").arg(custom::dir()).spawn();
+                    let _ = std::process::Command::new(if cfg!(target_os = "windows") { "explorer" } else { "xdg-open" }).arg(custom::dir()).spawn();
                 }
                 if ui.add(egui::Button::new(egui::RichText::new("Copy folder path").font(regular(13.0)).color(text)).frame(false)).clicked() {
                     custom::write_agents_guide();
@@ -3076,7 +3076,7 @@ impl TonApp {
                 ui.add_space(pad);
                 let s = &mut self.settings;
                 let a = ui.checkbox(&mut s.auto_start, "Start Spotify's engine by itself when Tonebox opens").changed();
-                let b = ui.checkbox(&mut s.hide_engine, "Keep Spotify's own window hidden").changed();
+                let b = ui.checkbox(&mut s.hide_engine, if cfg!(target_os = "windows") { "Keep Spotify's own window hidden" } else { "Keep Spotify's own window hidden (Windows only)" }).changed();
                 let c = ui.checkbox(&mut s.quit_engine, "Close the engine when Tonebox closes").changed();
                 let d = ui.checkbox(&mut s.lean_engine, "Lean engine (less RAM; its own window shows blank until you open it here)").changed();
                 if a || b || c || d {
