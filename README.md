@@ -15,7 +15,7 @@ A light, fast desktop music player for **Windows** and **Linux**, written in Rus
 ## Highlights
 
 - **Ultra-Light Footprint**: ~14 MB RAM and ~1–3% CPU for Tonebox itself, while keeping Spotify's hidden background engine trimmed and undrawn (~32–37 MB RAM instead of hundreds of MB).
-- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. Each extension row says whether its file is really there: a name that Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**. Tonebox runs `spicetify apply` itself after such a change, and after a Tonebox update, so Spotify uses it at once.
+- **Spicetify Themes & Extensions**: Reads your Spicetify themes (colors, fonts, `user.css`), supports live theme switching, and keeps Spicetify extensions running inside Spotify's engine. The **Extensions** page groups every known extension by what it needs, explains each one in Dutch, and shows its real state: a name Spotify or the Marketplace lists without a file shows **Install** instead of a dead row, and an installed extension has **Remove**. Tonebox runs `spicetify apply` itself after such a change, and after a Tonebox update, so Spotify uses it at once. WebNowPlaying gets Tonebox's own small adapter, because the one Spicetify ships retries in a tight loop and seeks to the wrong place; an adblocker is named and explained but never installed, because ads stay part of Spotify.
 - **Built-in log reporter (Craft Anything's Logging, `0.1.4+`)**: Tonebox writes a rotating runtime log (`%APPDATA%\tonebox\tonebox.log`, or `~/.config/tonebox/tonebox.log` on Linux) and a crash log (`tonebox-crash.log`) next to it. The bug icon in the top bar is the only Logs button: it opens **Send Logs & Report Issue**, which collects the runtime log, your settings, your Spicetify config and Windows' own crash events, removes private data (user names, tokens, e-mail addresses, IP addresses), and sends one GitHub Issue that an AI agent can work from (`tonebox-issue-v1`).
 - **Lyrics (`0.1.5+`)**: A microphone button appears in the player bar, between the repeat button and the queue and volume controls, only when Spotify can show lyrics: a lyrics extension is enabled in Spicetify's config and its file is really there, or the account is Premium. It opens the lyrics of the song that plays, read from Spotify's own lyrics service. When nothing plays, or Spotify has no lyrics for that song, the page says so in one line; otherwise the button is not shown at all.
 - **Custom CSS & JavaScript (`</>` button)**: Built-in editor for your own styles and scripts stored in `%APPDATA%\tonebox` (Windows) or `~/.config/tonebox` (Linux), with an AI-agent guide in [AGENTS.md](AGENTS.md).
@@ -96,7 +96,7 @@ powershell -ExecutionPolicy Bypass -File build-installer.ps1
 
 ### Useful CLI Flags & Environment Variables
 - `--screenshot <file.png>` — captures the window and exits cleanly
-- `--page <spicetify|search|customize|report|lyrics>` — opens directly on a specific view
+- `--page <spicetify|extensions|search|customize|report|lyrics>` — opens directly on a specific view
 - `TONEBOX_TRACE=1` — prints startup timing trace
 - `TONEBOX_NO_CAP=1` — disables the engine memory cap
 - `TONEBOX_NO_MINIMIZE=1` — prevents keeping the hidden Spotify window minimized

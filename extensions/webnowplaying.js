@@ -193,7 +193,7 @@
   }
 
   function send() {
-    if (!revision || !socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!ready() || !revision || !socket || socket.readyState !== WebSocket.OPEN) return;
     const info = current();
     for (const key of Object.keys(info)) {
       const value = info[key];

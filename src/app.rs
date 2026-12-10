@@ -2859,6 +2859,7 @@ impl TonApp {
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 ui.vertical(|ui| {
+                    ui.set_max_width(640.0);
                     ui.label(egui::RichText::new("Extensions").font(bold(46.0)).color(text));
                     ui.add(egui::Label::new(egui::RichText::new("Spicetify extensions run inside Spotify's engine, the hidden page Tonebox drives. A row says installed only when its file is really there; Tonebox puts it back or takes it out for you.").font(regular(14.0)).color(sub)).wrap());
                 });
@@ -2962,7 +2963,7 @@ impl TonApp {
                                 ui.painter().circle_filled(dot.center(), 3.5, colour);
                                 ui.add_space(2.0);
                                 ui.vertical(|ui| {
-                                    ui.set_max_width((inner_w - 260.0).max(220.0));
+                                    ui.set_max_width((inner_w - 260.0).min(560.0).max(220.0));
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new(&r.title).font(bold(15.0)).color(text));
                                         ui.label(egui::RichText::new(r.origin.label()).font(regular(11.0)).color(with_alpha(sub, 0.9)));
