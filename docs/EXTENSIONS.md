@@ -8,7 +8,7 @@ State on 10 December 2026, before the Extensions page was rebuilt:
 
 | Extension | Source | File | Loaded then? | What it does |
 | --- | --- | --- | --- | --- |
-| `adblock.js` (adblockify) | Marketplace | yes | yes | Blocks ads and fakes a Premium account. Tonebox does not support this: ads stay part of Spotify. |
+| `adblock.js` (adblockify) | Marketplace | yes | yes | Blocks ads and fakes a Premium account. The row offers Install from the Marketplace; Tonebox does not ship it and never turns it on by itself. |
 | `ai_band_blocker.js` | Marketplace | yes | yes | Skips tracks by artists listed as AI-made. |
 | `tovie-lean.js` | TOVIE | yes | yes | Keeps Spotify's hidden page calm: less drawing, less memory. |
 | `tovie-prism.js` | TOVIE | yes | yes | Cover glow and effects inside Spotify's window. |
@@ -60,7 +60,11 @@ public WebNowPlaying protocol and does not copy another adapter. It:
   for checks;
 - stops every timer when the page unloads.
 
-Tonebox writes it into `%APPDATA%\spicetify\Extensions`, the folder Spicetify reads first, so it
+Every Marketplace row, including an adblocker, offers **Install** from the link the Marketplace
+itself used. Tonebox does not carry that code and does not switch it on; the person presses the
+button, so the choice is theirs.
+
+Tonebox writes its adapter into `%APPDATA%\spicetify\Extensions`, the folder Spicetify reads first, so it
 wins over the stock file. The row's **Update** button does this; **Remove** deletes it and takes the
 name out of the config, which falls back to the stock file. At the end of this work it is installed
 and on: `extensions` in the config ends with `webnowplaying.js`.

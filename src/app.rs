@@ -2878,10 +2878,9 @@ impl TonApp {
                 self.ask_marketplace_urls(ui.ctx().clone());
             }
             let rows = extensions::rows(&self.setup, &live, &urls);
-            let on_count = rows.iter().filter(|r| r.installed() && r.enabled && !r.blocked).count();
-            let off = rows.iter().filter(|r| r.installed() && !r.enabled && !r.blocked).count();
+            let on_count = rows.iter().filter(|r| r.installed() && r.enabled).count();
+            let off = rows.iter().filter(|r| r.installed() && !r.enabled).count();
             let missing = rows.iter().filter(|r| !r.installed()).count();
-            let blocked = rows.iter().filter(|r| r.blocked).count();
             ui.horizontal(|ui| {
                 ui.add_space(pad);
                 for (n, label, colour) in [(on_count, "on in Spotify", accent), (off, "installed, off", text), (missing, "not installed", if missing > 0 { error } else { text })] {
@@ -2890,12 +2889,6 @@ impl TonApp {
                         ui.label(egui::RichText::new(label).font(regular(12.0)).color(sub));
                     });
                     ui.add_space(28.0);
-                }
-                if blocked > 0 {
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new(blocked.to_string()).font(bold(24.0)).color(error));
-                        ui.label(egui::RichText::new("not supported").font(regular(12.0)).color(sub));
-                    });
                 }
             });
             ui.add_space(20.0);
@@ -2924,12 +2917,11 @@ impl TonApp {
             let mut toggles: Vec<(String, bool)> = vec![];
             let mut install: Option<(String, Option<String>)> = None;
             let mut remove: Option<String> = None;
-            let groups: [(&str, fn(&extensions::Row) -> bool); 5] = [
-                ("Not supported", |r| r.blocked),
-                ("Needs a file", |r| !r.blocked && !r.installed()),
-                ("Update available", |r| !r.blocked && r.installed() && r.stale),
-                ("On in Spotify", |r| !r.blocked && r.installed() && !r.stale && r.enabled),
-                ("Off", |r| !r.blocked && r.installed() && !r.stale && !r.enabled),
+            let groups: [(&str, fn(&extensions::Row) -> bool); 4] = [
+                ("Needs a file", |r| !r.installed()),
+                ("Update available", |r| r.installed() && r.stale),
+                ("On in Spotify", |r| r.installed() && !r.stale && r.enabled),
+                ("Off", |r| r.installed() && !r.stale && !r.enabled),
             ];
             for (group, keep) in groups {
                 let list: Vec<&extensions::Row> = rows.iter().filter(|r| keep(r)).collect();
@@ -2944,9 +2936,7 @@ impl TonApp {
                 ui.add_space(6.0);
                 for r in list {
                     let confirm = self.ext_confirm_remove.as_deref() == Some(r.file.as_str());
-                    let (word, colour) = if r.blocked {
-                        ("Not supported", error)
-                    } else if !r.installed() {
+                    let (word, colour) = if !r.installed() {
                         ("File missing", error)
                     } else if r.stale {
                         ("Update ready", accent)
@@ -2956,7 +2946,7 @@ impl TonApp {
                         ("Off", sub)
                     };
                     Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                        Frame::new().fill(if r.blocked || !r.installed() { with_alpha(self.c("main-elevated"), 0.85) } else { card }).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                        Frame::new().fill(if !r.installed() { with_alpha(self.c("main-elevated"), 0.85) } else { card }).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
                             ui.set_width(inner_w - 32.0);
                             ui.horizontal(|ui| {
                                 let (dot, _) = ui.allocate_exact_size(vec2(12.0, 38.0), Sense::hover());
@@ -2986,7 +2976,7 @@ impl TonApp {
                                         if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub)).on_hover_text("Deletes its file and takes it out of Spicetify's list").clicked() {
                                             remove = Some(r.file.clone());
                                         }
-                                    } else if !r.blocked {
+                                    } else {
                                         let label = if ext_busy { "Installing…" } else { "Install" };
                                         let resp = pill(ui, label, accent, on(accent), None);
                                         let resp = if r.fixable() {
@@ -2998,7 +2988,7 @@ impl TonApp {
                                             install = Some((r.file.clone(), r.url.clone()));
                                         }
                                     }
-                                    if r.installed() && !r.blocked {
+                                    if r.installed() {
                                         let can_toggle = self.setup.cli.is_some();
                                         if let Some(next) = switch(ui, r.enabled, can_toggle, accent, sub) {
                                             toggles.push((r.file.clone(), next));
@@ -3052,7 +3042,7 @@ impl TonApp {
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.add_space(pad);
-                ui.label(egui::RichText::new("Tonebox never installs an extension that blocks ads or gets around a free account.").font(regular(12.0)).color(with_alpha(sub, 0.8)));
+                ui.label(egui::RichText::new("Tonebox installeert alleen de extensie waarvan je zelf op Install drukt.").font(regular(12.0)).color(with_alpha(sub, 0.8)));
             });
             ui.add_space(40.0);
         });
@@ -3187,7 +3177,7 @@ impl TonApp {
             let urls = self.mp_urls.lock().unwrap().clone().unwrap_or_default();
             let ext_rows = extensions::rows(&self.setup, &live, &urls);
             let installed = ext_rows.iter().filter(|r| r.installed()).count();
-            let on_count = ext_rows.iter().filter(|r| r.installed() && r.enabled && !r.blocked).count();
+            let on_count = ext_rows.iter().filter(|r| r.installed() && r.enabled).count();
             let attention = ext_rows.iter().filter(|r| r.attention()).count();
             section(ui, pad, "Extensions", "Spicetify extensions run inside Spotify's engine. The Extensions page says which ones are really there, explains each one in Dutch, and installs or removes it.", text, sub);
             Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {

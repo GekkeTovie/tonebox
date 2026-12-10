@@ -43,22 +43,12 @@ impl Origin {
     }
 }
 
-/// What Tonebox may do with an extension.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Policy {
-    /// Install, remove and turn on or off.
-    Supported,
-    /// It gets around Spotify's ads or the limits of a free account, which Tonebox does not do.
-    NoAds,
-}
-
 /// One extension Tonebox knows by name.
 #[derive(Clone, Copy, Debug)]
 pub struct Known {
     pub file: &'static str,
     pub title: &'static str,
     pub origin: Origin,
-    pub policy: Policy,
     /// One or two Dutch sentences: what it does, and what Tonebox already does itself.
     pub summary: &'static str,
 }
@@ -70,98 +60,84 @@ pub const KNOWN: &[Known] = &[
         file: "autoSkipExplicit.js",
         title: "Auto Skip Explicit",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Slaat nummers met een expliciet label automatisch over. Je zet het aan of uit in Spotify's profielmenu.",
     },
     Known {
         file: "autoSkipVideo.js",
         title: "Auto Skip Video",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Slaat videonummers en canvas-video's over en gaat meteen door naar het volgende nummer.",
     },
     Known {
         file: "bookmark.js",
         title: "Bookmark",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Bewaart een nummer, album of playlist, of een moment in een nummer, om er later naar terug te gaan.",
     },
     Known {
         file: "fullAppDisplay.js",
         title: "Full App Display",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Toont een groot scherm met hoes en titel in Spotify's eigen venster. Tonebox is zelf al zo'n scherm, dus je hebt hem hier niet nodig.",
     },
     Known {
         file: "keyboardShortcut.js",
         title: "Keyboard Shortcut",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Voegt extra sneltoetsen toe aan Spotify, zoals navigatie en volume. Tonebox heeft zijn eigen sneltoetsen.",
     },
     Known {
         file: "loopyLoop.js",
         title: "Loopy Loop",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Zet twee punten op de voortgangsbalk en herhaalt steeds het stuk ertussen.",
     },
     Known {
         file: "popupLyrics.js",
         title: "Popup Lyrics",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Haalt songteksten op en toont ze in een pop-up in Spotify's venster. Tonebox heeft een eigen songtekstpagina.",
     },
     Known {
         file: "shuffle+.js",
         title: "Shuffle+",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Schudt de wachtrij echt willekeurig door elkaar, zonder de voorkeur die Spotify's shuffle soms heeft.",
     },
     Known {
         file: "trashbin.js",
         title: "Trashbin",
         origin: Origin::Spicetify,
-        policy: Policy::Supported,
         summary: "Gooit een nummer definitief weg, zodat je het nooit meer hoort.",
     },
     Known {
         file: "webnowplaying.js",
         title: "WebNowPlaying",
         origin: Origin::Tonebox,
-        policy: Policy::Supported,
         summary: "Stuurt wat Spotify speelt naar WebNowPlaying op je bureaublad, zoals een Rainmeter-skin, en laat dat de speler bedienen. Tonebox heeft deze versie zelf geschreven.",
     },
     Known {
         file: "tovie-lean.js",
         title: "TOVIE LEAN",
         origin: Origin::Tovie,
-        policy: Policy::Supported,
         summary: "Houdt Spotify's verborgen pagina rustig: minder beeldwerk en minder geheugen. Tonebox heeft zijn eigen Lean-modus, dus dit is vooral voor Spotify's eigen venster.",
     },
     Known {
         file: "tovie-prism.js",
         title: "TOVIE PRISM",
         origin: Origin::Tovie,
-        policy: Policy::Supported,
         summary: "Geeft de hoes een kleurige gloed en extra effecten in Spotify's venster. Tonebox heeft de cover glow zelf.",
     },
     Known {
         file: "adblock.js",
         title: "adblockify",
         origin: Origin::Marketplace,
-        policy: Policy::NoAds,
-        summary: "Blokkeert advertenties en zet je account op premium. Tonebox doet hier niet aan mee: advertenties blijven spelen.",
+        summary: "Blokkeert advertenties en zet je account op premium. Wat Spotify doet verandert daarmee; jij kiest of je hem installeert.",
     },
     Known {
         file: "ai_band_blocker.js",
         title: "AI Band Blocker",
         origin: Origin::Marketplace,
-        policy: Policy::Supported,
         summary: "Slaat nummers over van artiesten die als AI-gemaakt te boek staan.",
     },
 ];
@@ -208,8 +184,6 @@ pub struct Row {
     /// One or two Dutch sentences: what it does.
     pub summary: String,
     pub origin: Origin,
-    /// Tonebox will not install this one, and says why.
-    pub blocked: bool,
     /// Tonebox carries its own file for this one.
     pub bundled: bool,
     /// The file on disk is the stock one, while Tonebox carries a better version.
@@ -239,13 +213,12 @@ impl Row {
 
     /// Whether Tonebox can put the file back itself (the Marketplace's link, or its own file).
     pub fn fixable(&self) -> bool {
-        !self.installed() && !self.blocked && (self.url.is_some() || self.bundled)
+        !self.installed() && (self.url.is_some() || self.bundled)
     }
 
-    /// Rows the person has to look at come first: no file, a file Tonebox can improve, or a policy
-    /// Tonebox does not follow.
+    /// Rows the person has to look at come first: no file, or a file Tonebox can improve.
     pub fn attention(&self) -> bool {
-        self.blocked || !self.installed() || self.stale
+        !self.installed() || self.stale
     }
 }
 
@@ -266,7 +239,6 @@ pub fn rows(setup: &SpicetifySetup, live: &[String], urls: &BTreeMap<String, Str
             title: k.map(|k| k.title.to_string()).unwrap_or_else(|| file.trim_end_matches(".js").to_string()),
             summary: k.map(|k| k.summary.to_string()).unwrap_or_else(|| description.to_string()),
             origin: k.map(|k| k.origin).unwrap_or(Origin::Marketplace),
-            blocked: k.map(|k| k.policy == Policy::NoAds).unwrap_or(false),
             bundled: own.is_some(),
             stale,
             url,
@@ -438,17 +410,17 @@ mod tests {
         assert_eq!(row.url.as_deref(), Some("https://example.invalid/extra-tools.js"));
     }
 
-    /// Adblocking gets around Spotify's ads and the limits of a free account. Tonebox keeps to the
-    /// app's own rule: ads play. Its row explains that and never offers Install.
+    /// An adblocker is a normal Marketplace extension: its row explains what it changes and offers
+    /// Install from the Marketplace link. Tonebox does not ship it and never turns it on by itself.
     #[test]
-    fn an_adblocker_is_explained_but_not_offered() {
+    fn an_adblocker_is_offered_like_any_marketplace_extension() {
         let mut urls = BTreeMap::new();
         urls.insert("adblock.js".to_string(), "https://example.invalid/adblock.js".to_string());
         let list = rows(&SpicetifySetup::default(), &[], &urls);
         let row = list.iter().find(|r| r.file == "adblock.js").expect("the adblock row");
-        assert!(row.blocked);
-        assert!(!row.fixable(), "Tonebox must not put an adblocker back");
-        assert!(row.summary.contains("advertenties"), "the row says why in Dutch");
+        assert!(row.fixable(), "the Marketplace link must make Install work");
+        assert!(!row.bundled, "Tonebox does not carry an adblocker of its own");
+        assert!(row.summary.contains("advertenties") && row.summary.contains("jij kiest"), "the row says what it changes and who decides");
     }
 
     /// The Marketplace alone can name an extension: its row offers Install even when Spicetify's
