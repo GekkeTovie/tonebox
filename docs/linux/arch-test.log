@@ -1,0 +1,90 @@
+   Compiling tonebox v0.1.7 (/tmp/src)
+warning: unused import: `Instant`
+  --> src/../shared/player_setup.rs:15:27
+   |
+15 | use std::time::{Duration, Instant};
+   |                           ^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src/app.rs:902:13
+    |
+902 |         let mut start_dl = false;
+    |             ----^^^^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: unused variable: `accent`
+   --> src/app.rs:900:13
+    |
+900 |         let accent = self.c("button");
+    |             ^^^^^^ help: if this is intentional, prefix it with an underscore: `_accent`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src/log_report.rs:559:9
+    |
+559 |     let mut lines = vec![
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: variable does not need to be mutable
+    --> src/log_report.rs:1646:9
+     |
+1646 |     let mut cmd = Command::new(program);
+     |         ----^^^
+     |         |
+     |         help: remove this `mut`
+
+warning: `tonebox` (bin "tonebox" test) generated 5 warnings (run `cargo fix --bin "tonebox" -p tonebox --tests` to apply 5 suggestions)
+    Finished `test` profile [optimized + debuginfo] target(s) in 21.00s
+     Running unittests src/main.rs (/target/debug/build/tonebox/b575dd69a2e6672a/out/tonebox-b575dd69a2e6672a)
+
+running 39 tests
+test extensions::tests::a_listed_extension_without_its_file_is_not_installed ... ok
+test extensions::tests::a_file_in_the_folder_shows_as_installed ... ok
+test extensions::tests::a_marketplace_extension_without_a_file_is_listed_with_install ... ok
+test extensions::tests::a_main_path_with_a_folder_keeps_only_the_file_name ... ok
+test extensions::tests::a_name_that_walks_out_of_the_folder_is_refused ... ok
+test extensions::tests::an_adblocker_is_offered_like_any_marketplace_extension ... ok
+test extensions::tests::every_extension_change_applies_spicetify_at_once ... ok
+test extensions::tests::every_known_extension_has_a_title_and_a_dutch_summary ... ok
+test extensions::tests::the_bundled_adapter_waits_between_tries ... ok
+test extensions::tests::the_install_and_remove_commands_name_one_file ... ok
+test extensions::tests::the_marketplace_export_gives_the_link_for_each_file ... ok
+test extensions::tests::a_stock_webnowplaying_file_is_marked_for_update ... ok
+test custom::tests::reads_variables_and_areas ... ok
+test extensions::tests::the_remove_button_takes_the_file_out ... ok
+test extensions::tests::webnowplaying_can_be_put_back_without_a_marketplace_link ... ok
+test log_report::tests::redacts_paths_tokens_emails_and_public_ips ... ok
+test log_report::tests::validates_repo_slug ... ok
+test log_report::tests::builds_ai_ready_issue_with_suspected_files ... ok
+test logger::tests::civil_date_matches_unix_epoch ... ok
+test extensions::tests::the_install_button_puts_the_file_back ... ok
+test lyrics::tests::an_answer_from_spotify_becomes_lines_and_text ... ok
+test lyrics::tests::other_extensions_are_not_lyrics_ones ... ok
+test lyrics::tests::the_button_shows_with_a_lyrics_extension_and_nothing_else ... ok
+test lyrics::tests::product_state_names_the_plan ... ok
+test lyrics::tests::the_button_shows_with_premium_while_the_extension_is_off ... ok
+test lyrics::tests::the_button_stays_hidden_when_neither_is_true ... ok
+test lyrics::tests::the_page_says_what_is_missing_in_short_words ... ok
+test lyrics::tests::a_lyrics_name_without_its_file_does_not_count ... ok
+test player_setup::tests::a_patched_computer_is_left_alone ... ok
+test player_setup::tests::a_computer_without_spotify_gets_everything ... ok
+test player_setup::tests::a_store_copy_is_named_as_one ... ok
+test updater::tests::parse_release_selects_setup_and_sha256 ... ok
+test updater::tests::semver_ordering_works ... ok
+test updater::tests::sha256_matches_nist_vectors ... ok
+test player_setup::tests::an_unpatched_spotify_is_not_ready ... ok
+test player_setup::tests::spotify_in_another_folder_is_found_through_spicetifys_config ... ok
+test glyphs::tests::finds_a_fallback_font_for_a_symbol ... ok
+test custom::tests::agents_guide_css_examples_work ... ok
+test player_setup::tests::a_spotify_update_asks_for_the_patch_again ... ok
+
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
+

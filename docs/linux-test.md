@@ -13,7 +13,7 @@ beeldscherm te starten.
 | --- | --- | --- | --- | --- |
 | Ubuntu 24.04.5 LTS | `ubuntu:24.04` | ok, 32m24s | 39 passed, 0 failed | niet gedraaid (tijd) |
 | Debian 12 (bookworm) | `debian:12` | ok, 31m03s | 39 passed, 0 failed | ja, met de Extensions-pagina |
-| Arch Linux (rolling) | `archlinux` | ARCH_BUILD | ARCH_TEST | ARCH_WINDOW |
+| Arch Linux (rolling) | `archlinux` | ok, 48m34s | 39 passed, 0 failed | ja, met de Extensions-pagina |
 
 De volledige uitvoer staat naast dit bestand: `ubuntu-24.04-build.log`, `ubuntu-24.04-test.log`,
 `debian-12-build.log`, `debian-12-test.log`.
@@ -91,10 +91,24 @@ staat in `~/.config/spicetify/Extensions/`, de config noemt het, en `spicetify a
 
 ```
 === arch: Arch Linux ===
-ARCH_LOG
+rustc: rustc 1.100.1 (20ddd0171 2026-11-25)  cargo: cargo 1.100.1 (3acc79c0c 2026-11-05)
+=== cargo build ===
+warning: `tonebox` (bin "tonebox") generated 5 warnings
+    Finished `dev` profile [optimized + debuginfo] target(s) in 48m 34s
+BUILD_EXIT=0
+=== cargo test ===
+test result: ok. 39 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.15s
+TEST_EXIT=0
+=== screenshot run ===
+RUN_EXIT=0
+-rw-r--r-- 1 root root 389696 /out/arch-page.png
 ```
 
-ARCH_NOTE
+![Extensions-pagina op Arch Linux](linux/arch-extensions.png)
+
+Op Arch staat dezelfde pagina met dezelfde twee rijen. De eerste poging stopte meteen: `pacman`
+kent geen `libx11-xcb` (dat zit in `libx11`). Zonder die bibliotheken bouwt Tonebox wel, maar start
+het venster niet: `libxkbcommon-x11` moet er zijn. Beide staan nu in [linux.md](linux.md).
 
 ## Wat deze test niet dekt
 
