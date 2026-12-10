@@ -2830,6 +2830,233 @@ impl TonApp {
         });
     }
 
+    /// The Extensions page: every extension Tonebox knows, grouped by what it needs from the
+    /// person, with a Dutch summary, its real state and the one action that helps.
+    fn extensions_page(&mut self, ui: &mut Ui) {
+        // A download that finished goes into Spicetify's list at once.
+        let downloaded = self.ext_done.lock().unwrap().take();
+        if let Some((file, res)) = downloaded {
+            match res {
+                Ok(()) => {
+                    crate::logger::info(&format!("{file} installed into {}", extensions::dir().display()));
+                    self.setup = SpicetifySetup::load();
+                    self.mp_asked = false;
+                    self.run_cli(extensions::change_steps(&file, true), &format!("Adding {file} to Spotify"));
+                }
+                Err(e) => self.notify(format!("{file} was not installed: {e}")),
+            }
+        }
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let card = with_alpha(self.c("main-elevated"), 0.55);
+        let accent = self.c("accent");
+        let error = self.c("notification-error");
+        self.header_gradient(ui, accent, 220.0);
+        egui::ScrollArea::vertical().id_salt("extensions").auto_shrink([false, false]).show(ui, |ui| {
+            let pad = content_pad(ui.available_width());
+            let inner_w = (ui.available_width() - pad * 2.0).max(320.0);
+            ui.add_space(30.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new("Extensions").font(bold(46.0)).color(text));
+                    ui.add(egui::Label::new(egui::RichText::new("Spicetify extensions run inside Spotify's engine, the hidden page Tonebox drives. A row says installed only when its file is really there; Tonebox puts it back or takes it out for you.").font(regular(14.0)).color(sub)).wrap());
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if pill(ui, "Themes", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                        self.go(Route::Spicetify);
+                    }
+                });
+            });
+            ui.add_space(18.0);
+
+            let live: Vec<String> = self.info.as_ref().map(|i| i.extensions.clone()).unwrap_or_default();
+            let urls = self.mp_urls.lock().unwrap().clone().unwrap_or_default();
+            if !self.mp_asked {
+                self.mp_asked = true;
+                self.ask_marketplace_urls(ui.ctx().clone());
+            }
+            let rows = extensions::rows(&self.setup, &live, &urls);
+            let on_count = rows.iter().filter(|r| r.installed() && r.enabled && !r.blocked).count();
+            let off = rows.iter().filter(|r| r.installed() && !r.enabled && !r.blocked).count();
+            let missing = rows.iter().filter(|r| !r.installed()).count();
+            let blocked = rows.iter().filter(|r| r.blocked).count();
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                for (n, label, colour) in [(on_count, "on in Spotify", accent), (off, "installed, off", text), (missing, "not installed", if missing > 0 { error } else { text })] {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(n.to_string()).font(bold(24.0)).color(colour));
+                        ui.label(egui::RichText::new(label).font(regular(12.0)).color(sub));
+                    });
+                    ui.add_space(28.0);
+                }
+                if blocked > 0 {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(blocked.to_string()).font(bold(24.0)).color(error));
+                        ui.label(egui::RichText::new("not supported").font(regular(12.0)).color(sub));
+                    });
+                }
+            });
+            ui.add_space(20.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(pad);
+                let cli = self.setup.cli.is_some();
+                if pill(ui, if self.cli_busy.load(Ordering::SeqCst) { "Working…" } else { "Apply changes to Spotify" }, self.c("button"), on(self.c("button")), None)
+                    .on_hover_text("Runs `spicetify apply`; Spotify restarts and Tonebox reconnects by itself.")
+                    .clicked()
+                {
+                    self.run_cli(vec![extensions::apply_command()], "spicetify apply");
+                }
+                if pill(ui, "Show Spotify's engine window", Color32::TRANSPARENT, text, Some(sub)).on_hover_text("For settings that only exist inside Spotify.").clicked() {
+                    self.show_engine();
+                }
+                if pill(ui, "Hide it again", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                    self.hide_engine();
+                }
+                if !cli {
+                    ui.label(egui::RichText::new("Spicetify's command was not found, so extensions cannot be switched.").font(regular(12.0)).color(error));
+                }
+            });
+            ui.add_space(22.0);
+
+            let ext_busy = self.ext_busy.load(Ordering::SeqCst);
+            let mut toggles: Vec<(String, bool)> = vec![];
+            let mut install: Option<(String, Option<String>)> = None;
+            let mut remove: Option<String> = None;
+            let groups: [(&str, fn(&extensions::Row) -> bool); 5] = [
+                ("Not supported", |r| r.blocked),
+                ("Needs a file", |r| !r.blocked && !r.installed()),
+                ("Update available", |r| !r.blocked && r.installed() && r.stale),
+                ("On in Spotify", |r| !r.blocked && r.installed() && !r.stale && r.enabled),
+                ("Off", |r| !r.blocked && r.installed() && !r.stale && !r.enabled),
+            ];
+            for (group, keep) in groups {
+                let list: Vec<&extensions::Row> = rows.iter().filter(|r| keep(r)).collect();
+                if list.is_empty() {
+                    continue;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(pad);
+                    ui.label(egui::RichText::new(group).font(bold(16.0)).color(text));
+                    ui.label(egui::RichText::new(list.len().to_string()).font(regular(12.0)).color(sub));
+                });
+                ui.add_space(6.0);
+                for r in list {
+                    let confirm = self.ext_confirm_remove.as_deref() == Some(r.file.as_str());
+                    let (word, colour) = if r.blocked {
+                        ("Not supported", error)
+                    } else if !r.installed() {
+                        ("File missing", error)
+                    } else if r.stale {
+                        ("Update ready", accent)
+                    } else if r.state() == extensions::State::On {
+                        ("On in Spotify", accent)
+                    } else {
+                        ("Off", sub)
+                    };
+                    Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
+                        Frame::new().fill(if r.blocked || !r.installed() { with_alpha(self.c("main-elevated"), 0.85) } else { card }).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
+                            ui.set_width(inner_w - 32.0);
+                            ui.horizontal(|ui| {
+                                let (dot, _) = ui.allocate_exact_size(vec2(12.0, 38.0), Sense::hover());
+                                ui.painter().circle_filled(dot.center(), 3.5, colour);
+                                ui.add_space(2.0);
+                                ui.vertical(|ui| {
+                                    ui.set_max_width((inner_w - 260.0).max(220.0));
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(&r.title).font(bold(15.0)).color(text));
+                                        ui.label(egui::RichText::new(r.origin.label()).font(regular(11.0)).color(with_alpha(sub, 0.9)));
+                                        ui.label(egui::RichText::new(word).font(regular(11.0)).color(colour));
+                                    });
+                                    ui.add(egui::Label::new(egui::RichText::new(&r.summary).font(regular(13.0)).color(sub)).wrap());
+                                    ui.label(egui::RichText::new(&r.file).font(mono(10.0)).color(with_alpha(sub, 0.55)));
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if r.stale {
+                                        let resp = pill(ui, if ext_busy { "Updating…" } else { "Update" }, accent, on(accent), None)
+                                            .on_hover_text("Writes Tonebox's own version over this file and restarts Spotify");
+                                        if resp.clicked() && !ext_busy {
+                                            install = Some((r.file.clone(), r.url.clone()));
+                                        }
+                                    }
+                                    if r.installed() {
+                                        let label = if confirm { "Click again: remove" } else { "Remove" };
+                                        let fg = if confirm { error } else { text };
+                                        if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub)).on_hover_text("Deletes its file and takes it out of Spicetify's list").clicked() {
+                                            remove = Some(r.file.clone());
+                                        }
+                                    } else if !r.blocked {
+                                        let label = if ext_busy { "Installing…" } else { "Install" };
+                                        let resp = pill(ui, label, accent, on(accent), None);
+                                        let resp = if r.fixable() {
+                                            resp.on_hover_text(if r.bundled { "Writes Tonebox's own file and adds it to Spotify" } else { "Downloads it from the link the Marketplace used and adds it to Spotify" })
+                                        } else {
+                                            resp.on_hover_text("Tonebox has no file or link for this one: open the Marketplace in Spotify's window")
+                                        };
+                                        if resp.clicked() && !ext_busy {
+                                            install = Some((r.file.clone(), r.url.clone()));
+                                        }
+                                    }
+                                    if r.installed() && !r.blocked {
+                                        let can_toggle = self.setup.cli.is_some();
+                                        if let Some(next) = switch(ui, r.enabled, can_toggle, accent, sub) {
+                                            toggles.push((r.file.clone(), next));
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                    });
+                    ui.add_space(6.0);
+                }
+                ui.add_space(14.0);
+            }
+
+            if !toggles.is_empty() {
+                let mut cmds: Vec<Vec<String>> = vec![];
+                for (file, is_on) in &toggles {
+                    cmds.extend(extensions::change_steps(file, *is_on));
+                }
+                self.run_cli(cmds, "Updating Spicetify's extension list");
+            }
+            if let Some((file, url)) = install {
+                let can = url.is_some() || extensions::bundled(&file).is_some();
+                if can {
+                    self.install_extension(file, url, ui.ctx().clone());
+                } else {
+                    self.notify("The Marketplace has this one: open it in Spotify's window and press Install there.");
+                    self.show_engine();
+                }
+            }
+            if let Some(file) = remove {
+                if self.ext_confirm_remove.as_deref() == Some(file.as_str()) {
+                    self.ext_confirm_remove = None;
+                    self.remove_extension(file);
+                } else {
+                    self.ext_confirm_remove = Some(file);
+                }
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(pad);
+                let s = &mut self.settings;
+                let a = ui.checkbox(&mut s.auto_start, "Start Spotify's engine by itself when Tonebox opens").changed();
+                let b = ui.checkbox(&mut s.hide_engine, "Keep Spotify's own window hidden").changed();
+                let c = ui.checkbox(&mut s.quit_engine, "Close the engine when Tonebox closes").changed();
+                let d = ui.checkbox(&mut s.lean_engine, "Lean engine (less RAM; its own window shows blank until you open it here)").changed();
+                if a || b || c || d {
+                    self.save_settings();
+                }
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                ui.label(egui::RichText::new("Tonebox never installs an extension that blocks ads or gets around a free account.").font(regular(12.0)).color(with_alpha(sub, 0.8)));
+            });
+            ui.add_space(40.0);
+        });
+    }
+
     fn spicetify_page(&mut self, ui: &mut Ui) {
         // A downloaded extension is on disk: put it in Spicetify's list and apply.
         let downloaded = self.ext_done.lock().unwrap().take();
@@ -2954,130 +3181,30 @@ impl TonApp {
             });
             ui.add_space(28.0);
 
-            // --- Extensions
-            section(ui, pad, "Extensions", "Extensions run inside Spotify's own engine, which Tonebox drives, so they keep shaping playback, the queue and Spotify's player. A row says installed only when its file is in Spicetify's Extensions folder. Install puts a missing file back from the link the Marketplace itself used; Tonebox never ships an extension of its own.", text, sub);
+            // --- Extensions (the full list has its own page; this is the way in)
             let live: Vec<String> = self.info.as_ref().map(|i| i.extensions.clone()).unwrap_or_default();
             let urls = self.mp_urls.lock().unwrap().clone().unwrap_or_default();
-            if !self.mp_asked {
-                self.mp_asked = true;
-                self.ask_marketplace_urls(ui.ctx().clone());
-            }
-            let rows = extensions::rows(&self.setup, &live, &urls);
-            let ext_busy = self.ext_busy.load(Ordering::SeqCst);
-            let mut toggles: Vec<(String, bool)> = vec![];
-            let mut install: Option<(String, Option<String>)> = None;
-            let mut remove: Option<String> = None;
-            for r in &rows {
-                let confirm = self.ext_confirm_remove.as_deref() == Some(r.file.as_str());
-                Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
-                    Frame::new().fill(card).corner_radius(8).inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| {
-                        ui.set_width(inner_w - 32.0);
-                        ui.horizontal(|ui| {
-                            let mut on_ = r.enabled;
-                            let can_toggle = r.installed() && self.setup.cli.is_some();
-                            if ui.add_enabled(can_toggle, egui::Checkbox::without_text(&mut on_)).on_hover_text("Turn on/off in Spicetify's config").changed() {
-                                toggles.push((r.file.clone(), on_));
+            let ext_rows = extensions::rows(&self.setup, &live, &urls);
+            let installed = ext_rows.iter().filter(|r| r.installed()).count();
+            let on_count = ext_rows.iter().filter(|r| r.installed() && r.enabled && !r.blocked).count();
+            let attention = ext_rows.iter().filter(|r| r.attention()).count();
+            section(ui, pad, "Extensions", "Spicetify extensions run inside Spotify's engine. The Extensions page says which ones are really there, explains each one in Dutch, and installs or removes it.", text, sub);
+            Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
+                Frame::new().fill(card).corner_radius(10).inner_margin(Margin::symmetric(18, 16)).show(ui, |ui| {
+                    ui.set_width(inner_w - 36.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(format!("{on_count} of {installed} installed extensions are on")).font(bold(17.0)).color(text));
+                            let note = if attention == 0 { "Everything is in place.".to_string() } else if attention == 1 { "1 row needs a look.".to_string() } else { format!("{attention} rows need a look.") };
+                            ui.label(egui::RichText::new(note).font(regular(13.0)).color(if attention == 0 { sub } else { self.c("notification-error") }));
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if pill(ui, "Open extensions", self.c("button"), on(self.c("button")), None).clicked() {
+                                self.go(Route::Extensions);
                             }
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(&r.file).font(bold(15.0)).color(text));
-                                    match r.state() {
-                                        extensions::State::On if live.contains(&r.file) => {
-                                            badge(ui, "installed · running in Spotify", accent);
-                                        }
-                                        extensions::State::On => {
-                                            badge(ui, "installed · apply to load", sub);
-                                        }
-                                        extensions::State::Off => {
-                                            badge(ui, "installed · off", sub);
-                                        }
-                                        extensions::State::Missing => {
-                                            badge(ui, "listed, file missing", self.c("notification-error"));
-                                        }
-                                    }
-                                });
-                                let note = if r.state() == extensions::State::Missing {
-                                    "Spotify's list still has it, but its file is gone, so nothing of it runs. Install puts the file back.".to_string()
-                                } else {
-                                    r.description.clone()
-                                };
-                                if !note.is_empty() {
-                                    ui.label(egui::RichText::new(note).font(regular(13.0)).color(sub));
-                                }
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if r.installed() {
-                                    let label = if confirm { "Click again: remove" } else { "Remove" };
-                                    let fg = if confirm { self.c("notification-error") } else { text };
-                                    if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub)).on_hover_text("Deletes its file and takes it out of Spicetify's list").clicked() {
-                                        remove = Some(r.file.clone());
-                                    }
-                                } else {
-                                    let label = if ext_busy { "Installing…" } else { "Install" };
-                                    let resp = pill(ui, label, accent, on(accent), None);
-                                    let resp = if r.fixable() {
-                                        resp.on_hover_text("Downloads it from the link the Marketplace used and adds it to Spotify")
-                                    } else {
-                                        resp.on_hover_text("Tonebox has no link for this one: open the Marketplace in Spotify's window and press Install there")
-                                    };
-                                    if resp.clicked() && !ext_busy {
-                                        install = Some((r.file.clone(), r.url.clone()));
-                                    }
-                                }
-                            });
                         });
                     });
                 });
-                ui.add_space(6.0);
-            }
-            if !toggles.is_empty() {
-                let cmds: Vec<Vec<String>> = toggles.iter().map(|(file, on)| extensions::config_command(file, *on)).collect();
-                self.run_cli(cmds, "Updating Spicetify's extension list");
-            }
-            if let Some((file, url)) = install {
-                match url {
-                    Some(url) => self.install_extension(file, url, ui.ctx().clone()),
-                    None => {
-                        self.notify("The Marketplace has this one: open it in Spotify's window and press Install there.");
-                        self.show_engine();
-                    }
-                }
-            }
-            if let Some(file) = remove {
-                if self.ext_confirm_remove.as_deref() == Some(file.as_str()) {
-                    self.ext_confirm_remove = None;
-                    self.remove_extension(file);
-                } else {
-                    self.ext_confirm_remove = Some(file);
-                }
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                if pill(ui, if self.cli_busy.load(Ordering::SeqCst) { "Working…" } else { "Apply changes to Spotify" }, self.c("button"), on(self.c("button")), None)
-                    .on_hover_text("Runs `spicetify apply`; Spotify restarts and Tonebox reconnects by itself.")
-                    .clicked()
-                {
-                    self.run_cli(vec![vec!["apply".into()]], "spicetify apply");
-                }
-                if pill(ui, "Show Spotify's engine window", Color32::TRANSPARENT, text, Some(sub)).on_hover_text("For custom apps and settings that only exist inside Spotify.").clicked() {
-                    self.show_engine();
-                }
-                if pill(ui, "Hide it again", Color32::TRANSPARENT, text, Some(sub)).clicked() {
-                    self.hide_engine();
-                }
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(pad);
-                let s = &mut self.settings;
-                let a = ui.checkbox(&mut s.auto_start, "Start Spotify's engine by itself when Tonebox opens").changed();
-                let b = ui.checkbox(&mut s.hide_engine, "Keep Spotify's own window hidden").changed();
-                let c = ui.checkbox(&mut s.quit_engine, "Close the engine when Tonebox closes").changed();
-                let d = ui.checkbox(&mut s.lean_engine, "Lean engine (less RAM; its own window shows blank until you open it here)").changed();
-                if a || b || c || d {
-                    self.save_settings();
-                }
             });
             ui.add_space(28.0);
             section(ui, pad, "Custom apps", "Custom apps are full pages inside Spotify; open them from Spotify's window.", text, sub);
@@ -3086,6 +3213,16 @@ impl TonApp {
                 let apps = self.info.as_ref().map(|i| i.apps.clone()).unwrap_or_else(|| self.setup.custom_apps.clone());
                 for a in apps {
                     badge(ui, &a, text);
+                }
+            });
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(pad);
+                if pill(ui, "Show Spotify's engine window", Color32::TRANSPARENT, text, Some(sub)).on_hover_text("For custom apps and settings that only exist inside Spotify.").clicked() {
+                    self.show_engine();
+                }
+                if pill(ui, "Hide it again", Color32::TRANSPARENT, text, Some(sub)).clicked() {
+                    self.hide_engine();
                 }
             });
             ui.add_space(28.0);
@@ -3667,6 +3804,20 @@ fn badge(ui: &mut Ui, s: &str, c: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(g.size().x + 14.0, 20.0), Sense::hover());
     ui.painter().rect_stroke(r, 10.0, Stroke::new(1.0, with_alpha(c, 0.7)), StrokeKind::Inside);
     ui.painter().text(r.center(), Align2::CENTER_CENTER, s, regular(11.0), c);
+}
+
+/// A small on/off switch. It is its own control, so the row does not look like a form.
+/// Returns the new value when the person clicked it.
+fn switch(ui: &mut Ui, is_on: bool, enabled: bool, accent: Color32, sub: Color32) -> Option<bool> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(36.0, 20.0), if enabled { Sense::click() } else { Sense::hover() });
+    let next = if resp.clicked() && enabled { Some(!is_on) } else { None };
+    let p = ui.painter();
+    let track = if !enabled { with_alpha(sub, 0.15) } else if is_on { accent } else { with_alpha(sub, 0.35) };
+    p.rect_filled(rect, 10.0, track);
+    let knob_x = if is_on { rect.right() - 10.0 } else { rect.left() + 10.0 };
+    p.circle_filled(pos2(knob_x, rect.center().y), 7.0, if is_on { on(accent) } else { Color32::WHITE });
+    resp.on_hover_text(if is_on { "Turn off in Spicetify's config" } else { "Turn on in Spicetify's config" });
+    next
 }
 
 impl eframe::App for TonApp {
