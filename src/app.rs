@@ -46,6 +46,8 @@ const LEAN_EVERY_S: u64 = 180;
 const PLAYBACK_REPAINT_MIN_MS: f64 = 250.0;
 pub const PANEL_GAP: f32 = 8.0;
 pub const PANEL_RADIUS: u8 = 8;
+/// Its own title bar, because the OS one is off: the window looks like the app.
+pub const TITLE_HEIGHT: f32 = 34.0;
 pub const NAV_HEIGHT: f32 = 64.0;
 pub const NOW_PLAYING_BAR_HEIGHT: f32 = 72.0;
 pub const LEFT_DEFAULT: f32 = 420.0;
@@ -1462,7 +1464,113 @@ impl TonApp {
         self.images.get(&url).map(|(_, c)| c)
     }
 
+    // ------------------------------------------------------------------ title bar
+    /// Tonebox draws its own title bar (the OS one is off): the logo and the name on the left and
+    /// minimize, maximize or restore and close on the right. The empty part drags the window and a
+    /// double click toggles maximize; both go through egui's own viewport commands, so there is no
+    /// drag layer of our own.
+    fn title_bar(&mut self, ui: &mut Ui) {
+        let rect = ui.max_rect();
+        let ctx = ui.ctx().clone();
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        ui.painter().rect_filled(rect, 0.0, self.c("main"));
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
+        // The window buttons on the right, in the usual order from the edge: close, maximize or
+        // restore, minimize.
+        let (bw, bh) = (40.0, 26.0);
+        let mut right = rect.right() - 10.0;
+        let mut buttons: Vec<(Icon, Rect)> = Vec::with_capacity(3);
+        for icon in [Icon::Close, if maximized { Icon::Restore } else { Icon::Square }, Icon::Minus] {
+            buttons.push((icon, Rect::from_min_max(pos2(right - bw, rect.center().y - bh / 2.0), pos2(right, rect.center().y + bh / 2.0))));
+            right -= bw + 2.0;
+        }
+
+        // What is left of the bar drags the window.
+        let drag = ui.interact(Rect::from_min_max(rect.min, pos2(right - 6.0, rect.max.y)), ui.scope_id().with("title-drag"), Sense::click_and_drag());
+        // Only a real movement starts the window drag: a plain click would put Windows in its own
+        // drag loop, which swallows the second click of a double click.
+        if drag.drag_started() && !maximized && ctx.input(|i| i.pointer.is_decidedly_dragging()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        drag.on_hover_cursor(egui::CursorIcon::Default);
+
+        // The logo and the name, in the app's own type.
+        let mut x = rect.left() + 12.0;
+        if let Some(logo) = self.logo.clone() {
+            let side = 18.0;
+            ui.painter().image(logo.id(), Rect::from_min_size(pos2(x, rect.center().y - side / 2.0), Vec2::splat(side)), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+            x += side + 8.0;
+        }
+        ui.painter().text(pos2(x, rect.center().y), Align2::LEFT_CENTER, "Tonebox", bold(13.0), mix(text, sub, 0.1));
+
+        // The buttons: the app's rounded chips on hover, light grey for the two window ones and the
+        // theme's error red for close.
+        for (i, (icon, r)) in buttons.iter().enumerate() {
+            let resp = ui.interact(*r, ui.scope_id().with(("window-button", i)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let close = *icon == Icon::Close;
+            if resp.hovered() {
+                ui.painter().rect_filled(r.shrink2(vec2(0.0, 2.0)), 6.0, if close { self.c("notification-error") } else { self.c("highlight-elevated") });
+            }
+            let color = if !resp.hovered() {
+                mix(text, sub, 0.3)
+            } else if close {
+                Color32::WHITE
+            } else {
+                text
+            };
+            icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(13.0)), *icon, color);
+            let tip = match *icon {
+                Icon::Minus => "Minimize",
+                Icon::Square => "Maximize",
+                Icon::Restore => "Restore",
+                _ => "Close",
+            };
+            if resp.on_hover_text(tip).clicked() {
+                match *icon {
+                    Icon::Minus => ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true)),
+                    Icon::Close => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    _ => ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized)),
+                }
+            }
+        }
+    }
+
+    /// The OS title bar is off, so the window keeps its resize borders here: four thin edges and
+    /// four corners, each of them egui's own `BeginResize`.
+    fn resize_grips(&mut self, ctx: &egui::Context, full: Rect) {
+        use egui::{CursorIcon, PointerButton, ResizeDirection as Dir, ViewportCommand};
+        const B: f32 = 4.0;
+        const C: f32 = 12.0;
+        let (l, t, r, b) = (full.left(), full.top(), full.right(), full.bottom());
+        let grips = [
+            (Dir::NorthWest, Rect::from_min_size(pos2(l, t), Vec2::splat(C)), CursorIcon::ResizeNwSe),
+            (Dir::NorthEast, Rect::from_min_size(pos2(r - C, t), Vec2::splat(C)), CursorIcon::ResizeNeSw),
+            (Dir::SouthWest, Rect::from_min_size(pos2(l, b - C), Vec2::splat(C)), CursorIcon::ResizeNeSw),
+            (Dir::SouthEast, Rect::from_min_size(pos2(r - C, b - C), Vec2::splat(C)), CursorIcon::ResizeNwSe),
+            (Dir::North, Rect::from_min_max(pos2(l + C, t), pos2(r - C, t + B)), CursorIcon::ResizeVertical),
+            (Dir::South, Rect::from_min_max(pos2(l + C, b - B), pos2(r - C, b)), CursorIcon::ResizeVertical),
+            (Dir::West, Rect::from_min_max(pos2(l, t + C), pos2(l + B, b - C)), CursorIcon::ResizeHorizontal),
+            (Dir::East, Rect::from_min_max(pos2(r - B, t + C), pos2(r, b - C)), CursorIcon::ResizeHorizontal),
+        ];
+        let Some(p) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+        for (dir, rect, cursor) in grips {
+            if rect.contains(p) {
+                ctx.set_cursor_icon(cursor);
+                if ctx.input(|i| i.pointer.button_pressed(PointerButton::Primary)) {
+                    ctx.send_viewport_cmd(ViewportCommand::BeginResize(dir));
+                }
+                break;
+            }
+        }
+    }
+
     // ------------------------------------------------------------------ top bar
+
     fn top_bar(&mut self, ui: &mut Ui) {
         let rect = ui.max_rect();
         let text = self.c("text");
@@ -3897,6 +4005,8 @@ impl eframe::App for TonApp {
 
         let panel_frame = Frame::new().fill(self.panel_fill()).corner_radius(CornerRadius::same(PANEL_RADIUS));
         let half = (PANEL_GAP / 2.0) as i8;
+        let title_fill = self.c("main");
+        egui::Panel::top("titlebar").exact_size(TITLE_HEIGHT).frame(Frame::NONE.fill(title_fill)).show(ui, |ui| self.title_bar(ui));
         egui::Panel::top("nav").exact_size(NAV_HEIGHT).frame(Frame::NONE).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("bar").exact_size(NOW_PLAYING_BAR_HEIGHT + PANEL_GAP).frame(Frame::NONE.inner_margin(Margin { left: half, right: half, top: 0, bottom: half })).show(ui, |ui| {
             if !self.state.ad {
@@ -3939,6 +4049,7 @@ impl eframe::App for TonApp {
             self.main_view(ui);
         });
 
+        self.resize_grips(&ctx, full);
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
 

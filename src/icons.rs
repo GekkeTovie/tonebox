@@ -37,6 +37,12 @@ pub enum Icon {
     /// Microphone: the lyrics of the song that plays.
     Mic,
     Close,
+    /// Minimize: one short bar.
+    Minus,
+    /// Maximize: one square.
+    Square,
+    /// Restore: a square with a second one behind it.
+    Restore,
     Bars,
 }
 
@@ -219,6 +225,16 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Close => {
             p.line_segment([r.lerp_inside(vec2(0.2, 0.2)), r.lerp_inside(vec2(0.8, 0.8))], s);
             p.line_segment([r.lerp_inside(vec2(0.8, 0.2)), r.lerp_inside(vec2(0.2, 0.8))], s);
+        }
+        Icon::Minus => {
+            p.line_segment([r.lerp_inside(vec2(0.24, 0.5)), r.lerp_inside(vec2(0.76, 0.5))], s);
+        }
+        Icon::Square => {
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.22, 0.22)), r.lerp_inside(vec2(0.78, 0.78))), 1.0, s, eframe::egui::StrokeKind::Middle);
+        }
+        Icon::Restore => {
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.34, 0.12)), r.lerp_inside(vec2(0.88, 0.64))), 1.0, s, eframe::egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.12, 0.36)), r.lerp_inside(vec2(0.66, 0.88))), 1.0, s, eframe::egui::StrokeKind::Middle);
         }
         Icon::Bars => {
             for (i, h) in [0.55, 0.85, 0.4, 0.7].iter().enumerate() {
