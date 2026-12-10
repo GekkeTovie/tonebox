@@ -2551,13 +2551,16 @@ impl TonApp {
                         ok &= o.status.success();
                         let out = String::from_utf8_lossy(&o.stdout).to_string();
                         let err = String::from_utf8_lossy(&o.stderr).to_string();
+                        let why = err.lines().rev().chain(out.lines().rev()).find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).unwrap_or_default();
                         if is_apply {
-                            let why = err.lines().rev().chain(out.lines().rev()).find(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).unwrap_or_default();
                             if o.status.success() {
                                 crate::logger::info("spicetify apply: done");
                             } else {
                                 crate::logger::error(&format!("spicetify apply failed: {why}"));
                             }
+                        } else if !o.status.success() {
+                            // The step before apply (the config line) has to fail with its reason too.
+                            crate::logger::error(&format!("spicetify {} failed: {why}", a.join(" ")));
                         }
                         log.push_str(&out);
                         log.push_str(&err);
@@ -2566,6 +2569,8 @@ impl TonApp {
                         ok = false;
                         if is_apply {
                             crate::logger::error(&format!("spicetify apply failed: {e}"));
+                        } else {
+                            crate::logger::error(&format!("spicetify {} failed: {e}", a.join(" ")));
                         }
                         log.push_str(&e.to_string());
                     }
@@ -2609,17 +2614,39 @@ impl TonApp {
                     None => Err("Tonebox has no link for this one".to_string()),
                 },
             };
+            // The reason a file did not arrive belongs in the log, next to the apply that follows it.
+            if let Err(e) = &res {
+                crate::logger::error(&format!("{file} was not installed: {e}"));
+            }
             *done.lock().unwrap() = Some((file, res));
             busy.store(false, Ordering::SeqCst);
             ctx.request_repaint();
         });
     }
 
-    /// Deletes an extension's file and takes it out of Spicetify's list.
-    fn remove_extension(&mut self, file: String) {
-        if let Err(e) = extensions::remove(&extensions::dir(), &file) {
-            self.notify(format!("Could not remove {file}: {e}"));
-            return;
+    /// Takes an extension out of Spicetify's list, and deletes its file only when Tonebox could put
+    /// that file back (its own copy, or the Marketplace's link). A file Tonebox cannot restore stays
+    /// where it is, so Remove never throws away an extension for good.
+    fn remove_extension(&mut self, file: String, url: Option<String>) {
+        let recoverable = extensions::bundled(&file).is_some() || url.is_some();
+        if recoverable {
+            match extensions::remove(&extensions::dir(), &file) {
+                Ok(true) => crate::logger::info(&format!("{file} deleted from {}", extensions::dir().display())),
+                Ok(false) => crate::logger::info(&format!("{file} had no file in {}: taking it out of Spicetify's list only", extensions::dir().display())),
+                Err(e) => {
+                    crate::logger::error(&format!("{file} was not removed: {e}"));
+                    self.notify(format!("Could not remove {file}: {e}"));
+                    return;
+                }
+            }
+        } else {
+            // Stock files live in Spicetify's own install folder, not in the folder Tonebox writes to.
+            let p = extensions::dir().join(&file);
+            if p.exists() {
+                crate::logger::info(&format!("{file} stays at {}: Tonebox has no copy to put it back", p.display()));
+            } else {
+                crate::logger::info(&format!("{file}: taken out of Spicetify's list, its file is left where Spicetify keeps it"));
+            }
         }
         self.notify(format!("Removing {file}…"));
         self.setup = SpicetifySetup::load();
@@ -2916,7 +2943,7 @@ impl TonApp {
             let ext_busy = self.ext_busy.load(Ordering::SeqCst);
             let mut toggles: Vec<(String, bool)> = vec![];
             let mut install: Option<(String, Option<String>)> = None;
-            let mut remove: Option<String> = None;
+            let mut remove: Option<(String, Option<String>)> = None;
             let groups: [(&str, fn(&extensions::Row) -> bool); 4] = [
                 ("Needs a file", |r| !r.installed()),
                 ("Update available", |r| r.installed() && r.stale),
@@ -2937,13 +2964,13 @@ impl TonApp {
                 for r in list {
                     let confirm = self.ext_confirm_remove.as_deref() == Some(r.file.as_str());
                     let (word, colour) = if !r.installed() {
-                        ("File missing", error)
+                        ("Not installed", error)
                     } else if r.stale {
-                        ("Update ready", accent)
+                        ("Installed · update ready", accent)
                     } else if r.state() == extensions::State::On {
-                        ("On in Spotify", accent)
+                        ("Installed · on in Spotify", accent)
                     } else {
-                        ("Off", sub)
+                        ("Installed · off in Spotify", sub)
                     };
                     Frame::NONE.inner_margin(Margin { left: pad as i8, right: 0, top: 0, bottom: 0 }).show(ui, |ui| {
                         Frame::new().fill(if !r.installed() { with_alpha(self.c("main-elevated"), 0.85) } else { card }).corner_radius(10).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
@@ -2977,19 +3004,31 @@ impl TonApp {
                                     if r.installed() {
                                         let label = if confirm { "Click again: remove" } else { "Remove" };
                                         let fg = if confirm { error } else { text };
-                                        if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub)).on_hover_text("Deletes its file and takes it out of Spicetify's list").clicked() {
-                                            remove = Some(r.file.clone());
+                                        if pill(ui, label, Color32::TRANSPARENT, fg, Some(sub))
+                                            .on_hover_text("Takes it out of Spicetify's list and runs spicetify apply. Its file is deleted only when Tonebox or the Marketplace can put it back.")
+                                            .clicked()
+                                        {
+                                            remove = Some((r.file.clone(), r.url.clone()));
                                         }
-                                    } else {
+                                    } else if r.fixable() {
                                         let label = if ext_busy { "Installing…" } else { "Install" };
                                         let resp = pill(ui, label, accent, on(accent), None);
-                                        let resp = if r.fixable() {
-                                            resp.on_hover_text(if r.bundled { "Writes Tonebox's own file and adds it to Spotify" } else { "Downloads it from the link the Marketplace used and adds it to Spotify" })
+                                        let resp = if r.bundled {
+                                            resp.on_hover_text("Writes Tonebox's own file, adds it to Spicetify and runs spicetify apply")
                                         } else {
-                                            resp.on_hover_text("Tonebox has no file or link for this one: open the Marketplace in Spotify's window")
+                                            resp.on_hover_text("Downloads it from the link the Marketplace used, adds it to Spicetify and runs spicetify apply")
                                         };
                                         if resp.clicked() && !ext_busy {
                                             install = Some((r.file.clone(), r.url.clone()));
+                                        }
+                                    } else {
+                                        // Tonebox has neither a file nor a link, so a button that installs
+                                        // would do nothing. This one opens where it can be installed.
+                                        if pill(ui, "Open Marketplace", Color32::TRANSPARENT, text, Some(sub))
+                                            .on_hover_text("Tonebox has no file or link for this one: the Marketplace in Spotify's window can install it")
+                                            .clicked()
+                                        {
+                                            self.show_engine();
                                         }
                                     }
                                     if r.installed() {
@@ -3019,14 +3058,15 @@ impl TonApp {
                 if can {
                     self.install_extension(file, url, ui.ctx().clone());
                 } else {
+                    crate::logger::warn(&format!("{file} was not installed: Tonebox has no file or link for it"));
                     self.notify("The Marketplace has this one: open it in Spotify's window and press Install there.");
                     self.show_engine();
                 }
             }
-            if let Some(file) = remove {
+            if let Some((file, url)) = remove {
                 if self.ext_confirm_remove.as_deref() == Some(file.as_str()) {
                     self.ext_confirm_remove = None;
-                    self.remove_extension(file);
+                    self.remove_extension(file, url);
                 } else {
                     self.ext_confirm_remove = Some(file);
                 }

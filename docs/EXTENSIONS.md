@@ -121,8 +121,17 @@ ticks: the only new work is reading the 9.6 KB WebNowPlaying file to compare it,
 Extensions page is open. The adapter's one timer runs only while a WebNowPlaying receiver is
 connected.
 
+## Live test of every extension
+
+`docs/extensions-live-test.md` records one run per extension through the page's own buttons on this
+PC: the `spicetify apply: done` line in the log, a fresh page load, and what each extension proved it
+does. It also names the two that load with an error (`adblock.js`, `bookmark.js`).
+
 ## Screenshots
 
+- `docs/extensions-page.png`: the page with the current build (status words, Install/Remove, the
+  adblocker warning).
+- `docs/extension-tests/`: one screenshot per extension right after its install.
 - `docs/extensions-before-full.png`: the old inline list on the Spicetify page.
 - `docs/extensions-after.png`: the new Extensions page at 1440 x 900.
 - `docs/extensions-after-full.png`: the same page tall, showing all groups.
