@@ -409,6 +409,15 @@ pub struct TonApp {
     lyrics_saved_at: Instant,
     /// When the lyrics were last asked for, so a slow engine is asked at most once a second.
     lyrics_asked_at: Instant,
+    /// Word moments from a free lyrics service, for the lines Spotify only times per line.
+    /// The fetch runs off the drawing thread: a slow service never stalls a frame.
+    word_out: std::sync::mpsc::Sender<(crate::wordlyrics::Request, Vec<crate::lyrics::Line>)>,
+    word_back: std::sync::mpsc::Receiver<(String, Option<crate::wordlyrics::WordTimes>)>,
+    /// The track whose word moments were already asked for.
+    word_asked: String,
+    /// The word moments found for the current track, kept so a repeated lyrics answer (Spotify's
+    /// answer is read again on a page change) still gets them.
+    word_times: Option<(String, crate::wordlyrics::WordTimes)>,
     /// The lyrics window (a second window of the same app) is open.
     lyrics_popout: bool,
     /// Where that window stood: x, y, width, height.
@@ -447,6 +456,18 @@ impl TonApp {
         let ctx = cc.egui_ctx.clone();
         let port = bridge::port_from_flags(&setup.launch_flags);
         let bridge = Bridge::start(port, move || ctx.request_repaint());
+        // One worker for word moments: it waits for a track, asks the services, and hands back
+        // the moments already lined up with Spotify's lines.
+        let (word_out, word_in) = std::sync::mpsc::channel::<(crate::wordlyrics::Request, Vec<crate::lyrics::Line>)>();
+        let (word_tx, word_back) = std::sync::mpsc::channel::<(String, Option<crate::wordlyrics::WordTimes>)>();
+        std::thread::spawn(move || {
+            while let Ok((req, spot)) = word_in.recv() {
+                let done = crate::wordlyrics::resolve(&req, &spot);
+                if word_tx.send((req.id, done)).is_err() {
+                    break;
+                }
+            }
+        });
         let mut app = TonApp {
             pal: Palette::default_dark(),
             theme_stamp: None,
@@ -548,6 +569,10 @@ impl TonApp {
             less_motion_at: Instant::now(),
             lyrics_saved_at: Instant::now(),
             lyrics_asked_at: Instant::now() - Duration::from_secs(5),
+            word_out,
+            word_back,
+            word_asked: String::new(),
+            word_times: None,
             lyrics_popout: false,
             lyrics_win: [0.0, 0.0, 520.0, 720.0],
             lyrics_watch: false,
@@ -1296,10 +1321,25 @@ impl TonApp {
                         Err(e) => crate::logger::error(&format!("lyrics failed: {e}")),
                     }
                     self.lyrics = Some(r);
+                    self.keep_word_times();
+                    self.ask_word_times();
                 }
             }
         }
         self.images.pump(ctx);
+        // Word moments that came back: put them on the lines when the song still plays.
+        while let Ok((id, w)) = self.word_back.try_recv() {
+            let now = self.state.uri.rsplit(':').next().unwrap_or("").to_string();
+            if now != id {
+                continue;
+            }
+            let Some(w) = w else { continue };
+            if let Some(Ok(l)) = self.lyrics.as_mut() {
+                crate::wordlyrics::apply(l, &w);
+                crate::logger::info(&format!("word times: on the page for {}", l.name));
+            }
+            self.word_times = Some((id, w));
+        }
         let out = self.cli_out.lock().unwrap().take();
         if let Some(out) = out {
             self.notify(out);
@@ -2031,6 +2071,8 @@ impl TonApp {
     /// Asks Spotify for the lyrics of the song that plays, without changing the page.
     fn ask_lyrics(&mut self) {
         self.lyrics = None;
+        self.word_asked.clear();
+        self.word_times = None;
         self.lyrics_for = self.state.uri.clone();
         self.lyrics_asked_at = Instant::now();
         if self.conn == Conn::Connected {
@@ -2038,6 +2080,42 @@ impl TonApp {
         } else {
             self.lyrics = Some(Err("Spotify is not running, so there are no lyrics to read.".into()));
         }
+    }
+
+    /// Puts the word moments found for this track back on the lines, for when Spotify's answer is
+    /// read a second time (a page change asks again, and the fresh answer has no word moments).
+    fn keep_word_times(&mut self) {
+        let Some((id, w)) = self.word_times.as_ref() else { return };
+        if self.state.uri.is_empty() || !self.state.uri.ends_with(id.as_str()) {
+            return;
+        }
+        if let Some(Ok(l)) = self.lyrics.as_mut() {
+            crate::wordlyrics::apply(l, w);
+        }
+    }
+
+    /// Asks a free lyrics service for word moments when Spotify only times whole lines. A service
+    /// that is down, slow or empty leaves the page exactly as it was: only the line lights up.
+    fn ask_word_times(&mut self) {
+        let Some(Ok(l)) = &self.lyrics else { return };
+        // Spotify's own word moments stay the first source; none are asked for when it sends them.
+        if !l.timed() || l.lines.iter().any(|line| line.word_timed()) {
+            return;
+        }
+        let id = self.state.uri.rsplit(':').next().unwrap_or("").to_string();
+        if id.is_empty() || id == self.word_asked {
+            return;
+        }
+        let req = crate::wordlyrics::Request {
+            id: id.clone(),
+            title: l.name.clone(),
+            artist: l.artist.clone(),
+            album: self.state.album.name.clone(),
+            // The player reports the length in milliseconds; both services count in seconds.
+            secs: (self.state.dur / 1000.0).round().max(0.0) as u64,
+        };
+        let _ = self.word_out.send((req, l.lines.clone()));
+        self.word_asked = id;
     }
 
     /// Asks again when nothing was asked yet or when the song changed. Nothing is asked while no
@@ -2104,6 +2182,8 @@ impl TonApp {
     /// heading, a little less air, and the same look.
     fn lyrics_view(&mut self, ui: &mut Ui, compact: bool) {
         self.ensure_lyrics();
+        // The state that names the track can arrive a frame after its lyrics; this asks once.
+        self.ask_word_times();
         let (text, sub, accent) = (self.c("text"), self.c("subtext"), self.c("accent"));
         // The answer as it was when this frame started, so the page can change it (a jump, the
         // window) while it draws.
@@ -2129,6 +2209,14 @@ impl TonApp {
                 }
                 if !who.trim().is_empty() {
                     ui.label(egui::RichText::new(who).font(regular(13.0)).color(with_alpha(sub, 0.85)));
+                }
+                // Quietly, where the word moments came from, when Spotify did not send them.
+                if let Some(Ok(l)) = &answer {
+                    if !l.words_from.is_empty() {
+                        ui.label(
+                            egui::RichText::new(format!("Word times: {}", l.words_from)).font(regular(11.0)).color(with_alpha(sub, 0.5)),
+                        );
+                    }
                 }
                 ui.add_space(12.0);
                 let bar_w = (ui.available_width() - pad).max(120.0);

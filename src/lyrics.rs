@@ -11,7 +11,7 @@ use crate::spicetify::SpicetifySetup;
 /// One word of a line with a moment of its own, from Spotify's `syllables` list. Spotify sends
 /// that list empty for every track we can reach (see the PR that added this), so it is used only
 /// when it really has entries: the page never makes a word up.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Syllable {
     /// When this word starts, in milliseconds.
     #[serde(default, alias = "startTimeMs", alias = "startTime")]
@@ -56,6 +56,13 @@ pub struct Lyrics {
     pub sync: String,
     #[serde(default)]
     pub lines: Vec<Line>,
+    /// The service the word moments came from, when they did not come from Spotify (see
+    /// wordlyrics.rs). Empty when only the lines have moments.
+    #[serde(default)]
+    pub words_from: String,
+    /// The shift added to those word moments to make them agree with Spotify's clock.
+    #[serde(default)]
+    pub word_offset_ms: i64,
 }
 
 impl Lyrics {

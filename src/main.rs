@@ -20,6 +20,7 @@ mod player_setup;
 mod spicetify;
 mod ui_kit;
 mod updater;
+mod wordlyrics;
 
 use std::path::PathBuf;
 
