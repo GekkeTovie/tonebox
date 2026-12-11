@@ -186,6 +186,9 @@ pub enum Cmd {
     Recent,
     /// The lyrics of the song that plays, from Spotify's own lyrics service.
     Lyrics,
+    /// The lyrics page is open (true) or closed (false). While it is open the player's own
+    /// position is read LYRICS_POLL_MS apart, so the line that lights up follows the song.
+    LyricsWatch(bool),
     /// Run the person's own script in the engine (again after every reconnect), or stop it (None).
     UserScript(Option<String>),
     /// A script's menu item or button was used: its id and the song (or nothing).
@@ -287,7 +290,7 @@ impl Bridge {
         let (evt_tx, rx) = channel::<Evt>();
         std::thread::Builder::new()
             .name("spotify-bridge".into())
-            .spawn(move || Worker { port, sock: None, next_id: 1, evt: evt_tx, repaint: Box::new(repaint), next_state: Instant::now(), track: String::new(), queue_due: true, last_key: String::new(), last_pos: 0.0, last_at: Instant::now(), user_js: None, user_poll: Instant::now(), user_gen: Value::Null, keep_min: false, min_check: Instant::now() }.run(cmd_rx))
+            .spawn(move || Worker { port, sock: None, next_id: 1, evt: evt_tx, repaint: Box::new(repaint), next_state: Instant::now(), track: String::new(), queue_due: true, last_key: String::new(), last_pos: 0.0, last_at: Instant::now(), user_js: None, user_poll: Instant::now(), user_gen: Value::Null, keep_min: false, min_check: Instant::now(), lyrics_watch: false }.run(cmd_rx))
             .expect("bridge thread");
         Bridge { tx, rx }
     }
@@ -316,10 +319,21 @@ struct Worker {
     /// Keep the engine window minimized (see Cmd::KeepMinimized), checked every MIN_CHECK_MS.
     keep_min: bool,
     min_check: Instant,
+    /// The lyrics page is open: read the position often, so a line lights up on time.
+    lyrics_watch: bool,
 }
 
 /// How often the worker checks the engine window is still minimized (ms).
 const MIN_CHECK_MS: u64 = 10_000;
+
+/// How often the player's own position is read while the lyrics page is open (ms). One lyric line
+/// lasts a few seconds, so a quarter of a second is enough and still cheap: the call stays inside
+/// the hidden page and touches no network.
+const LYRICS_POLL_MS: u64 = 250;
+
+/// How far the player's position may run from what the window expected before it is passed on
+/// while the lyrics page is open (ms). A wider gap while it is closed, where 1.5 s never shows.
+const LYRICS_DRIFT_MS: f64 = 120.0;
 
 /// How often the person's script is asked what it wants shown (ms).
 const USER_POLL_MS: u64 = 700;
@@ -446,6 +460,11 @@ impl Worker {
             Cmd::Lyrics => {
                 let r = self.call("lyrics()").and_then(|v| serde_json::from_value::<crate::lyrics::Lyrics>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Lyrics(r));
+            }
+            Cmd::LyricsWatch(on) => {
+                self.lyrics_watch = on;
+                // Ask now: the line that is lit should be right from the first frame.
+                self.next_state = Instant::now();
             }
             Cmd::Library => {
                 let lib: Vec<Card> = serde_json::from_value(self.call("library()")?).unwrap_or_default();
@@ -622,11 +641,13 @@ impl Worker {
             }
         }
         let st: PlayerState = serde_json::from_value(v).map_err(|e| e.to_string())?;
+        // The lyrics page wants the real position four times a second, playing or paused.
+        let idle = if self.lyrics_watch { LYRICS_POLL_MS } else { STATE_IDLE_MS };
         let wait = if st.playing && st.dur > 0.0 {
             let left = (st.dur - st.pos).max(0.0) as u64;
-            if left + STATE_END_SLACK_MS < STATE_IDLE_MS { left + STATE_END_SLACK_MS } else { STATE_IDLE_MS }
+            if left + STATE_END_SLACK_MS < idle { left + STATE_END_SLACK_MS } else { idle }
         } else {
-            STATE_IDLE_MS
+            idle
         };
         self.next_state = Instant::now() + Duration::from_millis(wait.max(150));
         if st.uri != self.track {
@@ -639,7 +660,8 @@ impl Worker {
         let key = v.to_string();
         // While playing, the window moves the bar itself; only a jump (a seek made elsewhere) counts.
         let expected = self.last_pos + if st.playing { self.last_at.elapsed().as_secs_f64() * 1000.0 } else { 0.0 };
-        if key == self.last_key && (st.pos - expected).abs() < 1500.0 {
+        let drift = if self.lyrics_watch { LYRICS_DRIFT_MS } else { 1500.0 };
+        if key == self.last_key && (st.pos - expected).abs() < drift {
             return Ok(());
         }
         self.last_key = key;

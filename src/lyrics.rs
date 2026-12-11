@@ -39,6 +39,31 @@ impl Lyrics {
         !self.lines.is_empty()
     }
 
+    /// True when Spotify says the lines are timed. An unsynced answer also gives every line a
+    /// `startTimeMs` (always 0), so a timestamp alone is no proof that a line has a moment: only
+    /// Spotify's own `LINE_SYNCED` counts. The app never guesses a moment for a line.
+    pub fn timed(&self) -> bool {
+        !self.lines.is_empty() && self.sync.eq_ignore_ascii_case("LINE_SYNCED")
+    }
+
+    /// The line that plays at `pos_ms`: the last one that starts at or before it. None before the
+    /// first line starts, and none at all while the lines are not timed.
+    pub fn line_at(&self, pos_ms: f64) -> Option<usize> {
+        if !self.timed() {
+            return None;
+        }
+        self.lines.iter().rposition(|l| l.ms as f64 <= pos_ms)
+    }
+
+    /// Where a click on line `i` goes, or None when that line has no moment of its own. A line
+    /// without one is never given an estimated moment: it simply cannot be clicked.
+    pub fn jump_ms(&self, i: usize) -> Option<u64> {
+        if !self.timed() {
+            return None;
+        }
+        self.lines.get(i).map(|l| l.ms)
+    }
+
     /// The lyrics as plain text, one line per line: what a person copies or an AI agent reads.
     pub fn text(&self) -> String {
         self.lines.iter().map(|l| l.words.as_str()).collect::<Vec<_>>().join("\n")
@@ -154,6 +179,41 @@ mod tests {
         assert_eq!(empty_message("none"), "Nothing is playing right now.");
         assert_eq!(empty_message("missing"), "Spotify has no lyrics for this song.");
         assert!(empty_message("other").starts_with("Spotify did not send"));
+    }
+
+    #[test]
+    fn the_line_that_plays_follows_the_position() {
+        let mut l = Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() };
+        // Forty lines, three seconds apart: a long song, the way its lyrics arrive.
+        l.lines = (0..40).map(|i| Line { ms: 2_000 + i * 3_000, words: format!("line {i}") }).collect();
+        assert_eq!(l.line_at(0.0), None, "before the first line nothing is lit");
+        assert_eq!(l.line_at(2_000.0), Some(0));
+        assert_eq!(l.line_at(4_999.0), Some(0));
+        assert_eq!(l.line_at(5_000.0), Some(1));
+        assert_eq!(l.line_at(119_000.0), Some(39));
+        assert_eq!(l.line_at(600_000.0), Some(39), "after the last line it stays there");
+    }
+
+    #[test]
+    fn a_click_goes_to_that_lines_own_moment() {
+        let mut l = Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() };
+        l.lines = (0..40).map(|i| Line { ms: 2_000 + i * 3_000, words: format!("line {i}") }).collect();
+        assert_eq!(l.jump_ms(0), Some(2_000));
+        assert_eq!(l.jump_ms(12), Some(38_000));
+        assert_eq!(l.jump_ms(39), Some(119_000));
+        assert_eq!(l.jump_ms(40), None, "there is no line 40");
+    }
+
+    #[test]
+    fn lyrics_without_timestamps_have_no_line_and_no_jump() {
+        let mut l = Lyrics { sync: "UNSYNCED".into(), ..Default::default() };
+        l.lines = (0..10).map(|i| Line { ms: 0, words: format!("line {i}") }).collect();
+        assert!(!l.timed(), "unsynced lines carry 0 and are not timed");
+        assert_eq!(l.line_at(30_000.0), None);
+        assert_eq!(l.jump_ms(3), None, "a line without a moment cannot be clicked");
+        assert!(!Lyrics::default().timed(), "an empty answer has nothing to light");
+        // A timed answer that says so but has no lines is not timed either.
+        assert!(!Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() }.timed());
     }
 
     #[test]
