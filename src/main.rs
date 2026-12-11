@@ -42,6 +42,8 @@ fn main() -> eframe::Result {
 
     let mut viewport = eframe::egui::ViewportBuilder::default()
         .with_title("Tonebox")
+        // The window buttons are Tonebox's own (title_bar in app.rs), so the OS bar is off.
+        .with_decorations(false)
         // Linux: the window's id, matching the menu entry (tonebox.desktop).
         .with_app_id("tonebox")
         .with_inner_size([1440.0, 900.0])
