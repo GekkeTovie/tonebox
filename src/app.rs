@@ -3817,7 +3817,9 @@ impl TonApp {
         // Centre: controls and progress.
         let cw = (rect.width() * 0.4).clamp(320.0, 722.0);
         let center = Rect::from_center_size(rect.center(), vec2(cw, rect.height()));
-        let controls = Rect::from_center_size(pos2(center.center().x, center.top() + 24.0), vec2(220.0, 32.0));
+        // Five transport buttons, then the lyrics and device buttons: 220 px of transport, a
+        // 14 px gap, and two 32 px buttons with 8 px between them.
+        let controls = Rect::from_center_size(pos2(center.center().x, center.top() + 24.0), vec2(306.0, 32.0));
         ui.scope_builder(UiBuilder::new().max_rect(controls).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let ad = st.ad;
@@ -3853,6 +3855,32 @@ impl TonApp {
             if r.on_hover_text(match st.repeat { 0 => "Enable repeat", 1 => "Enable repeat one", _ => "Disable repeat" }).clicked() {
                 self.control("repeat", json!(null));
             }
+
+            // Lyrics and devices sit right after the transport buttons, in the same row, so they are
+            // in view next to the play controls instead of at the far right of the bar. The lyrics
+            // button only exists while Spotify can show lyrics: an extension is on, or the account
+            // is Premium.
+            ui.add_space(6.0);
+            if crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product))) {
+                let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
+                    .on_hover_text("Lyrics of the song that plays");
+                if mic.clicked() {
+                    self.read_lyrics();
+                }
+            }
+            let dev_on = self.devices_open;
+            let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
+                .on_hover_text("Verbinden met een apparaat");
+            if dev.clicked() {
+                self.devices_open = !self.devices_open;
+                if self.devices_open {
+                    self.devices = None;
+                    self.devices_msg = None;
+                    self.devices_at = Instant::now() - Duration::from_secs(10);
+                    self.bridge.send(Cmd::Devices);
+                }
+            }
+            self.devices_btn = Some(dev.rect);
         });
         let prog_y = center.top() + 54.0;
         let pos = self.progress_ms();
@@ -3878,7 +3906,8 @@ impl TonApp {
             }
         });
 
-        // Right: now playing view, queue, volume.
+        // Right: now playing view, queue, volume. The lyrics and device buttons are in the middle
+        // row with the transport buttons, so nothing that a person needs every day sits out here.
         let right = Rect::from_min_max(pos2(rect.right() - 336.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
         ui.scope_builder(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
@@ -3948,31 +3977,6 @@ impl TonApp {
                 }
                 self.save_settings();
             }
-            // Lyrics: between repeat and these controls, and only while Spotify can show them.
-            if crate::lyrics::visible(crate::lyrics::extension_on(&self.setup), self.info.as_ref().is_some_and(|i| crate::lyrics::premium(&i.product))) {
-                ui.add_space(2.0);
-                let mic = icon_button(ui, Icon::Mic, 32.0, 0.58, if self.route == Route::Lyrics { self.c("accent") } else { sub }, text, true)
-                    .on_hover_text("Lyrics of the song that plays");
-                if mic.clicked() {
-                    self.read_lyrics();
-                }
-            }
-            // Devices: right after the lyrics button, so playback can move to the phone, the TV or
-            // another computer without Spotify's own window.
-            ui.add_space(2.0);
-            let dev_on = self.devices_open;
-            let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
-                .on_hover_text("Verbinden met een apparaat");
-            if dev.clicked() {
-                self.devices_open = !self.devices_open;
-                if self.devices_open {
-                    self.devices = None;
-                    self.devices_msg = None;
-                    self.devices_at = Instant::now() - Duration::from_secs(10);
-                    self.bridge.send(Cmd::Devices);
-                }
-            }
-            self.devices_btn = Some(dev.rect);
         });
     }
 
