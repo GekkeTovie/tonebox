@@ -383,8 +383,15 @@ impl SpicetifySetup {
     }
 }
 
-/// Windows font files for the names themes ask for most.
+/// Font files for the names themes ask for most: Windows' own fonts on Windows, whatever the
+/// system has under that name on Linux.
 pub fn font_file(name: &str) -> Option<PathBuf> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        linux_font_file(name)
+    }
+    #[cfg(target_os = "windows")]
+    {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
     let fonts = PathBuf::from(windir).join("Fonts");
     let local = dirs::data_local_dir().unwrap_or_default().join("Microsoft\\Windows\\Fonts");
@@ -421,4 +428,50 @@ pub fn font_file(name: &str) -> Option<PathBuf> {
         }
     }
     None
+    }
+}
+
+/// On Linux the system decides which file a font name means (Segoe UI becomes DejaVu Sans, Cascadia
+/// Mono becomes DejaVu Sans Mono and so on), so fontconfig is asked instead of guessing file names.
+#[cfg(not(target_os = "windows"))]
+fn linux_font_file(name: &str) -> Option<PathBuf> {
+    if let Ok(out) = std::process::Command::new("fc-match").args(["-f", "%{file}", name]).output() {
+        if out.status.success() {
+            let p = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim().to_string());
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    // Without fontconfig: the usual folders, by file name.
+    let guess: String = name.chars().filter(|c| c.is_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+    let mut roots = vec![PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")];
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+        roots.push(home.join(".local/share/fonts"));
+        roots.push(home.join(".fonts"));
+    }
+    roots.iter().find_map(|r| linux_font_in(r, &guess, 0))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn linux_font_in(dir: &Path, guess: &str, depth: u32) -> Option<PathBuf> {
+    if depth > 4 || guess.is_empty() {
+        return None;
+    }
+    let entry = std::fs::read_dir(dir).ok()?;
+    let mut dirs = vec![];
+    for e in entry.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            dirs.push(p);
+            continue;
+        }
+        let name: String = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name: String = name.chars().filter(|c| c.is_alphanumeric()).map(|c| c.to_ascii_lowercase()).collect();
+        let font = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("ttf") || x.eq_ignore_ascii_case("otf"));
+        if font && (name == guess || name.contains(guess) || guess.contains(&name)) {
+            return Some(p);
+        }
+    }
+    dirs.iter().find_map(|d| linux_font_in(d, guess, depth + 1))
 }
