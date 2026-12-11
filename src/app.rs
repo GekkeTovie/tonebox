@@ -16,7 +16,7 @@ use crate::custom;
 use crate::glyphs;
 use crate::engine;
 use crate::extensions;
-use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Evt, Info, PlayerState, SearchResult, Track};
+use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Device, Devices, Evt, Info, PlayerState, SearchResult, Track};
 use crate::icons::{self, Icon};
 use crate::images::Images;
 use crate::player_setup::{self, Player};
@@ -327,6 +327,17 @@ pub struct TonApp {
     lyrics: Option<Result<crate::lyrics::Lyrics, String>>,
     /// The song that answer belongs to, so a new song asks again.
     lyrics_for: String,
+    /// The device list above the player bar's device button, while it is open.
+    devices_open: bool,
+    devices: Option<Result<Devices, String>>,
+    /// When the list was last asked for, so it can be refreshed every five seconds.
+    devices_at: Instant,
+    /// The device a transfer is on its way to (id and name), until Spotify answers.
+    devices_busy: Option<(String, String)>,
+    /// Spotify's answer to the last transfer, or why the list could not be read.
+    devices_msg: Option<(String, bool)>,
+    /// Where the device button is, so the panel can sit above it.
+    devices_btn: Option<Rect>,
     /// The download links the Marketplace remembers, read from Spotify's own page.
     mp_urls: Arc<Mutex<Option<BTreeMap<String, String>>>>,
     /// Whether that list was asked for since the last change.
@@ -443,6 +454,12 @@ impl TonApp {
             report: crate::report_ui::ReportState::new(),
             lyrics: None,
             lyrics_for: String::new(),
+            devices_open: false,
+            devices: None,
+            devices_at: Instant::now() - Duration::from_secs(60),
+            devices_busy: None,
+            devices_msg: None,
+            devices_btn: None,
             mp_urls: Arc::new(Mutex::new(None)),
             mp_asked: false,
             ext_busy: Arc::new(AtomicBool::new(false)),
@@ -1141,6 +1158,31 @@ impl TonApp {
                     self.script_status = Some(r);
                 }
                 Evt::Notice(n) => self.notify(n),
+                Evt::Devices(r) => {
+                    if let Err(e) = &r {
+                        crate::logger::error(&format!("devices: {e}"));
+                    } else if let Ok(d) = &r {
+                        crate::logger::info(&format!("devices: {} found ({})", d.devices.len(), d.status));
+                    }
+                    self.devices = Some(r);
+                    self.devices_at = Instant::now();
+                }
+                Evt::Transferred(r) => {
+                    let name = self.devices_busy.take().map(|(_, n)| n).unwrap_or_default();
+                    match r {
+                        Ok(_) => {
+                            crate::logger::info(&format!("devices: Spotify accepted the transfer to {name}"));
+                            self.devices_msg = Some((format!("Verbonden met {name}."), true));
+                        }
+                        Err(e) => {
+                            // Spotify's own words, not a generic "failed".
+                            crate::logger::error(&format!("devices: transfer to {name} refused: {e}"));
+                            self.devices_msg = Some((e, false));
+                        }
+                    }
+                    self.devices_at = Instant::now() - Duration::from_secs(10);
+                    self.bridge.send(Cmd::Devices);
+                }
                 Evt::Lyrics(r) => {
                     match &r {
                         Ok(l) if l.has_lines() => crate::logger::info(&format!("lyrics: {} lines for {}", l.lines.len(), l.name)),
@@ -3915,7 +3957,144 @@ impl TonApp {
                     self.read_lyrics();
                 }
             }
+            // Devices: right after the lyrics button, so playback can move to the phone, the TV or
+            // another computer without Spotify's own window.
+            ui.add_space(2.0);
+            let dev_on = self.devices_open;
+            let dev = icon_button(ui, Icon::Device, 32.0, 0.58, if dev_on { self.c("accent") } else { sub }, text, true)
+                .on_hover_text("Verbinden met een apparaat");
+            if dev.clicked() {
+                self.devices_open = !self.devices_open;
+                if self.devices_open {
+                    self.devices = None;
+                    self.devices_msg = None;
+                    self.devices_at = Instant::now() - Duration::from_secs(10);
+                    self.bridge.send(Cmd::Devices);
+                }
+            }
+            self.devices_btn = Some(dev.rect);
         });
+    }
+
+    /// Spotify's "Connect to a device" list, above the device button in the player bar.
+    fn device_panel(&mut self, ctx: &egui::Context) {
+        if !self.devices_open {
+            return;
+        }
+        let Some(btn) = self.devices_btn else {
+            self.devices_open = false;
+            return;
+        };
+        // A fresh list every five seconds while it is open, and never during a transfer.
+        if self.devices_at.elapsed() >= Duration::from_secs(5) && self.devices_busy.is_none() {
+            self.devices_at = Instant::now();
+            self.bridge.send(Cmd::Devices);
+        }
+        ctx.request_repaint_after(Duration::from_millis(500));
+
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let card = self.c("main-elevated");
+        let accent = self.c("accent");
+        let err = self.c("notification-error");
+        let hover = self.c("highlight-elevated");
+        let green = Color32::from_rgb(30, 215, 96);
+        let w = 340.0;
+
+        let rows = match &self.devices {
+            Some(Ok(d)) => d.devices.len().max(1),
+            _ => 1,
+        };
+        let h = 52.0 + 2.0 * 24.0 + rows as f32 * 46.0 + if self.devices_msg.is_some() { 40.0 } else { 0.0 };
+        let screen = ctx.content_rect();
+        let x = (btn.right() - w).clamp(screen.left() + 8.0, (screen.right() - w - 8.0).max(screen.left() + 8.0));
+        let y = (btn.top() - 10.0 - h).max(screen.top() + 8.0);
+
+        let mut pick: Option<(String, String)> = None;
+        let mut close = false;
+        let area = egui::Area::new(egui::Id::unique("tonebox-devices"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos2(x, y))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(card)
+                    .corner_radius(10)
+                    .inner_margin(Margin::same(10))
+                    .stroke(Stroke::new(1.0, with_alpha(sub, 0.18)))
+                    .show(ui, |ui| {
+                        ui.set_width(w - 20.0);
+                        ui.label(egui::RichText::new("Verbinden").font(bold(16.0)).color(text));
+                        match &self.devices {
+                            None => {
+                                ui.add_space(10.0);
+                                ui.label(egui::RichText::new("Apparaten zoeken…").font(regular(13.0)).color(sub));
+                                ui.add_space(10.0);
+                            }
+                            Some(Err(e)) => {
+                                ui.add_space(10.0);
+                                ui.add(egui::Label::new(egui::RichText::new(e).font(regular(13.0)).color(err)).wrap());
+                                ui.add_space(10.0);
+                            }
+                            Some(Ok(d)) if d.devices.is_empty() => {
+                                ui.add_space(10.0);
+                                ui.add(egui::Label::new(egui::RichText::new("Geen apparaten gevonden. Zorg dat Spotify ergens speelt en probeer het opnieuw.").font(regular(13.0)).color(sub)).wrap());
+                                ui.add_space(10.0);
+                            }
+                            Some(Ok(d)) => {
+                                let here: Vec<&Device> = d.devices.iter().filter(|x| x.local_net || x.local || x.zeroconf).collect();
+                                let elsewhere: Vec<&Device> = d.devices.iter().filter(|x| !(x.local_net || x.local || x.zeroconf)).collect();
+                                if !here.is_empty() {
+                                    device_group(ui, "In dit netwerk", sub);
+                                    for dev in here {
+                                        let busy = self.devices_busy.as_ref().is_some_and(|(id, _)| *id == dev.id);
+                                        if device_row(ui, dev, text, sub, hover, green, accent, busy, self.devices_busy.is_none()) {
+                                            pick = Some((dev.id.clone(), dev.name.clone()));
+                                        }
+                                    }
+                                }
+                                if !elsewhere.is_empty() {
+                                    device_group(ui, "Op andere netwerken", sub);
+                                    for dev in elsewhere {
+                                        let busy = self.devices_busy.as_ref().is_some_and(|(id, _)| *id == dev.id);
+                                        if device_row(ui, dev, text, sub, hover, green, accent, busy, self.devices_busy.is_none()) {
+                                            pick = Some((dev.id.clone(), dev.name.clone()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some((m, ok)) = &self.devices_msg {
+                            ui.add_space(8.0);
+                            ui.add(egui::Label::new(egui::RichText::new(m).font(regular(12.0)).color(if *ok { green } else { err })).wrap());
+                        }
+                    });
+            });
+        let rect = area.response.rect;
+        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+            close = true;
+        }
+        if ctx.input(|i| i.pointer.any_pressed()) {
+            if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
+                if !rect.contains(p) && !btn.contains(p) {
+                    close = true;
+                }
+            }
+        }
+        if let Some((id, name)) = pick {
+            if self.devices_busy.is_none() {
+                let active = matches!(&self.devices, Some(Ok(d)) if d.devices.iter().any(|x| x.id == id && x.active));
+                if active {
+                    self.devices_msg = Some((format!("Spotify speelt hier al: {name}."), true));
+                } else {
+                    self.devices_busy = Some((id.clone(), name));
+                    self.devices_msg = None;
+                    self.bridge.send(Cmd::Transfer(id));
+                }
+            }
+        }
+        if close {
+            self.devices_open = false;
+        }
     }
 
     fn screenshot_ready(&self) -> bool {
@@ -3934,6 +4113,66 @@ fn content_pad(w: f32) -> f32 {
 
 fn artists_line(s: &PlayerState) -> String {
     s.artists.iter().map(|a| a.name.as_str()).filter(|n| !n.is_empty()).collect::<Vec<_>>().join(", ")
+}
+
+/// The icon for a device type, as Spotify names them.
+fn device_icon(kind: &str) -> Icon {
+    match kind {
+        "computer" => Icon::Computer,
+        "smartphone" | "tablet" => Icon::Phone,
+        "tv" | "castvideo" => Icon::Tv,
+        _ => Icon::Speaker,
+    }
+}
+
+/// The word under a device's name.
+fn device_kind(kind: &str) -> &'static str {
+    match kind {
+        "computer" => "Computer",
+        "smartphone" => "Telefoon",
+        "tablet" => "Tablet",
+        "tv" | "castvideo" => "TV",
+        "speaker" | "castaudio" | "avr" => "Speaker",
+        "game_console" => "Console",
+        "automobile" => "Auto",
+        _ => "Apparaat",
+    }
+}
+
+fn device_group(ui: &mut Ui, label: &str, sub: Color32) {
+    ui.add_space(8.0);
+    ui.label(egui::RichText::new(label).font(bold(11.0)).color(sub));
+    ui.add_space(2.0);
+}
+
+/// One row of the device list: icon, name, what it is, a Google Cast badge and a green mark on
+/// the device that plays now. Returns true when the row was clicked.
+fn device_row(ui: &mut Ui, d: &Device, text: Color32, sub: Color32, hover: Color32, green: Color32, accent: Color32, busy: bool, settled: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 6.0, hover);
+    }
+    let ic = Rect::from_center_size(pos2(rect.left() + 16.0, rect.center().y), Vec2::splat(20.0));
+    icons::paint(p, ic, device_icon(&d.kind), if d.active { green } else { sub });
+    let x = rect.left() + 36.0;
+    let name_w = (rect.width() - 36.0 - 96.0).max(60.0);
+    text_clip(p, pos2(x, rect.center().y - 1.0), Align2::LEFT_BOTTOM, &d.name, regular(14.0), text, name_w);
+    let what = if d.model.is_empty() { device_kind(&d.kind).to_string() } else { format!("{} · {}", device_kind(&d.kind), d.model) };
+    text_clip(p, pos2(x, rect.center().y + 3.0), Align2::LEFT_TOP, &what, mono(11.0), sub, name_w);
+    if d.cast {
+        let g = p.layout_no_wrap("Google Cast".to_string(), bold(10.0), accent);
+        let br = Rect::from_min_size(pos2(rect.right() - g.size().x - 26.0, rect.center().y - g.size().y / 2.0 - 3.0), g.size() + vec2(12.0, 6.0));
+        p.rect_filled(br, 8.0, with_alpha(accent, 0.16));
+        p.galley(br.min + vec2(6.0, 3.0), g, accent);
+    }
+    if busy {
+        text_clip(p, pos2(rect.right() - 4.0, rect.center().y), Align2::RIGHT_CENTER, "…", regular(14.0), sub, 24.0);
+    } else if d.active && settled {
+        // While a transfer is on its way Spotify's own state still names the old device.
+        p.circle_filled(pos2(rect.right() - 10.0, rect.center().y), 5.0, green);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
 }
 
 fn strip_html(s: &str) -> String {
@@ -4085,6 +4324,7 @@ impl eframe::App for TonApp {
         self.resize_grips(&ctx, full);
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
+        self.device_panel(&ctx);
 
         // Drag ghost: the song being dragged follows the pointer, like Spotify's own.
         if let Some(d) = egui::DragAndDrop::payload::<DragSongs>(&ctx) {

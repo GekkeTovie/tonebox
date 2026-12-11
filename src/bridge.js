@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 9;
+  const V = 11;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -201,6 +201,33 @@ window.__tonebox = (() => {
         sync: r?.lyrics?.syncType || "",
         lines,
       };
+    },
+    // The devices Spotify can play on, as its own "Connect to a device" list shows them.
+    devices() {
+      const C = Spicetify.Platform.ConnectAPI;
+      const st = C.getState ? C.getState() : {};
+      return {
+        status: st.connectionStatus || "",
+        devices: (st.devices || []).map((d) => ({
+          id: d.id || "",
+          name: d.name || "",
+          type: d.type || "",
+          active: !!d.isActive,
+          local: !!d.isLocal,
+          zeroconf: !!d.isZeroconf,
+          cast: !!(d.incarnation?.available || []).includes("cast") || !!d.isZeroconf,
+          localNet: !!d.isLocalNetwork,
+          disabled: !!d.isDisabled,
+          reason: d.statusReason || "",
+          brand: d.brandDisplayName || "",
+          model: d.modelDisplayName || "",
+        })),
+      };
+    },
+    // Hand playback to another device, the same call Spotify's own list makes.
+    async transfer(id) {
+      await Spicetify.Platform.ConnectAPI.transferPlayback(id);
+      return "ok";
     },
     // Spotify's own play history, as its queue panel's "Recently played" tab shows it.
     async recent() {
