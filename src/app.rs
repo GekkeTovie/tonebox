@@ -90,10 +90,14 @@ struct Settings {
     skipped_version: String,
     /// The version that last ran. A different one means Tonebox just updated itself.
     last_version: String,
+    /// When the last update check finished (seconds since 1970), so a start can skip it.
+    update_checked_at: u64,
+    /// What that check found, for the line under the Check for updates button.
+    update_last_result: String,
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new() }
+        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new() }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -461,9 +465,25 @@ impl TonApp {
             engine::start_watchdog();
         }
         // Also in a --screenshot run, so the update window can be photographed.
+        // A start asks GitHub at most once per six hours: GitHub's pages allow that, and a person
+        // who opens Tonebox often then never waits or meets a limit.
         if app.settings.auto_check_updates {
-            app.update_status = "Checking GitHub for updates…".into();
-            app.update_check = Some(updater::spawn_check(cc.egui_ctx.clone(), false));
+            let now = updater::now_unix();
+            if updater::due_for_a_check(app.settings.update_checked_at, now) {
+                app.update_status = "Checking GitHub for updates…".into();
+                app.update_check = Some(updater::spawn_check(cc.egui_ctx.clone(), false));
+            } else {
+                let ago = updater::how_long_ago(now.saturating_sub(app.settings.update_checked_at));
+                let found = if app.settings.update_last_result.is_empty() {
+                    "nothing".to_string()
+                } else {
+                    app.settings.update_last_result.clone()
+                };
+                crate::logger::info(&format!(
+                    "update check: not due, last one {ago} (found {found}); this start asks nothing"
+                ));
+                app.update_status = format!("Last checked {ago}");
+            }
         }
         // Last session: draw it straight away; the engine's live data replaces it.
         if let Some(c) = std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str::<SessionCache>(&t).ok()) {
@@ -838,8 +858,10 @@ impl TonApp {
             .and_then(|slot| slot.lock().ok().and_then(|mut g| g.take()));
         if let Some(res) = check_res {
             self.update_check = None;
+            let mut found = String::new();
             match res.outcome {
                 updater::CheckOutcome::UpdateAvailable(rel) => {
+                    found = format!("v{} is newer", rel.version);
                     self.update_status = format!("Update v{} available on GitHub", rel.version);
                     let skipped = self.settings.skipped_version == rel.version;
                     if res.manual || !skipped {
@@ -848,18 +870,25 @@ impl TonApp {
                     self.update_available = Some(rel);
                 }
                 updater::CheckOutcome::UpToDate { latest } => {
+                    found = format!("up to date, v{latest} is the newest");
                     self.update_status = format!("Up to date (v{} · latest v{})", updater::CURRENT_VERSION, latest);
                     if res.manual {
                         self.notice = Some((format!("Tonebox v{} is up to date", updater::CURRENT_VERSION), Instant::now()));
                     }
                 }
-                updater::CheckOutcome::Error(err) => {
-                    self.update_status = err.clone();
+                updater::CheckOutcome::Error(reason) => {
+                    // Never a limit or a status code to the person: only that it did not work.
+                    found = "could not check".to_string();
+                    self.update_status = "Could not check for updates.".to_string();
+                    crate::logger::info(&format!("update check: failed, {reason}"));
                     if res.manual {
-                        self.notice = Some((err, Instant::now()));
+                        self.notice = Some(("Could not check for updates. Try again later.".into(), Instant::now()));
                     }
                 }
             }
+            self.settings.update_checked_at = updater::now_unix();
+            self.settings.update_last_result = found;
+            self.save_settings();
         }
         let dl_snap = self.update_download.as_ref().and_then(|s| s.lock().ok().map(|g| g.clone()));
         if let Some(dl) = dl_snap {
@@ -922,6 +951,9 @@ impl TonApp {
                     egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
                         ui.add(egui::Label::new(egui::RichText::new(&rel.changelog).font(regular(13.0)).color(text)).wrap());
                     });
+                    ui.add_space(12.0);
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new("The notes for this release are on the GitHub page.").font(regular(13.0)).color(sub)).wrap());
                     ui.add_space(12.0);
                 }
                 if let Some(ref d) = dl {

@@ -231,44 +231,240 @@ pub fn spawn_check(ctx: egui::Context, manual: bool) -> Arc<Mutex<Option<CheckRe
     slot
 }
 
-fn check_latest_blocking() -> CheckOutcome {
-    let url = format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest");
-    let agent = ureq::Agent::new_with_config(
+/// A start asks GitHub at most this often, so opening Tonebox often never meets a limit.
+pub const CHECK_EVERY_SECS: u64 = 6 * 60 * 60;
+
+pub fn now_unix() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Whether a start may ask GitHub, given when the last check finished.
+pub fn due_for_a_check(last_unix: u64, now_unix: u64) -> bool {
+    now_unix.saturating_sub(last_unix) >= CHECK_EVERY_SECS
+}
+
+/// "12 minutes ago", for the line under the Check for updates button.
+pub fn how_long_ago(secs: u64) -> String {
+    let minutes = secs / 60;
+    let plural = |n: u64, one: &str, many: &str| {
+        if n == 1 {
+            format!("1 {one}")
+        } else {
+            format!("{n} {many}")
+        }
+    };
+    if minutes < 1 {
+        "just now".to_string()
+    } else if minutes < 60 {
+        format!("{} ago", plural(minutes, "minute", "minutes"))
+    } else if minutes < 60 * 24 {
+        format!("{} ago", plural(minutes / 60, "hour", "hours"))
+    } else {
+        format!("{} ago", plural(minutes / (60 * 24), "day", "days"))
+    }
+}
+
+/// The tag in the address a `/releases/latest` redirect points at.
+pub fn tag_from_location(location: &str) -> Option<String> {
+    let last = location.trim().trim_end_matches('/').rsplit('/').next()?.trim();
+    if last.is_empty() || !last.chars().any(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    Some(last.to_string())
+}
+
+fn user_agent() -> String {
+    format!("Tonebox/{CURRENT_VERSION}")
+}
+
+/// The redirect itself is the answer, so this agent never follows one.
+fn github_agent() -> ureq::Agent {
+    ureq::Agent::new_with_config(
         ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(10)))
+            .max_redirects(0)
             .http_status_as_error(false)
             .build(),
-    );
-    let resp = match agent
-        .get(&url)
-        .header("User-Agent", &format!("Tonebox/{CURRENT_VERSION}"))
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call()
-    {
+    )
+}
+
+/// The newest release tag, from the redirect of `github.com/<repo>/releases/latest`.
+fn latest_tag(agent: &ureq::Agent) -> Result<(String, String), String> {
+    let url = format!("https://github.com/{GITHUB_REPO}/releases/latest");
+    let resp = match agent.get(&url).header("User-Agent", &user_agent()).call() {
         Ok(r) => r,
-        Err(e) => return CheckOutcome::Error(format!("Could not reach GitHub: {e}")),
+        Err(e) => {
+            logger("GET", &url, 0, &format!("failed: {e}"));
+            return Err(format!("could not reach GitHub ({e})"));
+        }
     };
     let status = resp.status().as_u16();
-    if status == 404 {
-        return CheckOutcome::UpToDate { latest: CURRENT_VERSION.to_string() };
+    let location = resp
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    logger("GET", &url, status, &location);
+    if !(300..400).contains(&status) {
+        return Err(format!("GitHub answered HTTP {status} instead of a redirect"));
     }
-    if status == 403 {
-        return CheckOutcome::Error("GitHub rate limit reached; try again shortly.".into());
-    }
+    let tag = tag_from_location(&location).ok_or_else(|| format!("no version in {location}"))?;
+    Ok((tag, location))
+}
+
+/// The title, date and notes of one release, from its feed entry.
+fn release_notes(agent: &ureq::Agent, tag: &str) -> Option<(String, String, String)> {
+    let url = format!("https://github.com/{GITHUB_REPO}/releases.atom");
+    let resp = agent.get(&url).header("User-Agent", &user_agent()).call().ok()?;
+    let status = resp.status().as_u16();
+    let body = resp.into_body().read_to_string().ok()?;
+    logger("GET", &url, status, &format!("{} bytes", body.len()));
     if status != 200 {
-        return CheckOutcome::Error(format!("GitHub returned HTTP {status}."));
+        return None;
     }
-    let body = match resp.into_body().read_to_string() {
-        Ok(s) => s,
-        Err(e) => return CheckOutcome::Error(format!("Could not read GitHub response: {e}")),
-    };
-    let val: Value = match serde_json::from_str(&body) {
+    let mark = format!("/{tag}</id>");
+    for entry in body.split("<entry>").skip(1) {
+        let entry = entry.split("</entry>").next().unwrap_or(entry);
+        if !entry.contains(&mark) {
+            continue;
+        }
+        let title = tag_text(entry, "title").unwrap_or_else(|| format!("Tonebox {tag}"));
+        let updated = tag_text(entry, "updated").unwrap_or_default();
+        let published_at = updated.split('T').next().unwrap_or("").to_string();
+        let notes = entry
+            .find("<content")
+            .and_then(|i| entry[i..].find('>').map(|j| i + j + 1))
+            .and_then(|from| entry[from..].find("</content>").map(|len| &entry[from..from + len]))
+            .map(html_to_text)
+            .unwrap_or_default();
+        return Some((title, published_at, notes));
+    }
+    None
+}
+
+fn tag_text(entry: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let from = entry.find(&open)? + open.len();
+    let to = entry[from..].find(&close)? + from;
+    Some(unescape_html(entry[from..to].trim()))
+}
+
+/// The release notes come as HTML from the feed; the window draws plain text.
+pub fn html_to_text(html: &str) -> String {
+    // The feed escapes its HTML (`&lt;h2&gt;`), so undo that first: only then are there tags to
+    // strip.
+    let mut marked = unescape_html(html);
+    for (from, to) in [
+        ("<br />", "\n"),
+        ("<br/>", "\n"),
+        ("<br>", "\n"),
+        ("</p>", "\n"),
+        ("</h1>", "\n"),
+        ("</h2>", "\n"),
+        ("</h3>", "\n"),
+        ("</li>", "\n"),
+        ("</ul>", "\n"),
+        ("</ol>", "\n"),
+        ("<li>", "\u{2022} "),
+    ] {
+        marked = marked.replace(from, to);
+    }
+    let mut plain = String::with_capacity(marked.len());
+    let mut in_tag = false;
+    for ch in marked.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => plain.push(c),
+            _ => {}
+        }
+    }
+    let plain = unescape_html(&plain);
+    let mut lines: Vec<String> = Vec::new();
+    for line in plain.lines() {
+        let line = line.trim().to_string();
+        if line.is_empty() && lines.last().is_none_or(|l: &String| l.is_empty()) {
+            continue;
+        }
+        lines.push(line);
+    }
+    while lines.last().is_some_and(|l| l.is_empty()) {
+        lines.pop();
+    }
+    // A list arrives with a newline of its own between the items, which would put a blank line
+    // between every bullet.
+    let mut out: Vec<String> = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if line.is_empty()
+            && out.last().is_some_and(|l| l.starts_with('\u{2022}'))
+            && lines[i + 1..].iter().find(|l| !l.is_empty()).is_some_and(|l| l.starts_with('\u{2022}'))
+        {
+            continue;
+        }
+        out.push(line.clone());
+    }
+    out.join("\n")
+}
+
+fn unescape_html(text: &str) -> String {
+    let mut out = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ");
+    out = out.replace("&amp;", "&");
+    out
+}
+
+fn logger(verb: &str, url: &str, status: u16, detail: &str) {
+    if status == 0 {
+        crate::logger::info(&format!("update check: {verb} {url} {detail}"));
+    } else {
+        crate::logger::info(&format!("update check: {verb} {url} -> {status} {detail}"));
+    }
+}
+
+fn check_latest_blocking() -> CheckOutcome {
+    // Two ordinary github.com pages, not the API. The API allows 60 requests per hour per address,
+    // and a person who opens Tonebox often (or the launcher, which asks the same thing) reaches that
+    // limit; then it answers 403 and nobody can update. The redirect of `/releases/latest` names the
+    // newest tag, the feed carries its title and notes, and the file sits at the same address for
+    // every release (`releases/download/<tag>/Tonebox-Setup-<version>.exe`, as build-installer.ps1
+    // writes it). Only when the redirect fails is there nothing left to read.
+    let agent = github_agent();
+    let (tag, location) = match latest_tag(&agent) {
         Ok(v) => v,
-        Err(e) => return CheckOutcome::Error(format!("Invalid GitHub JSON: {e}")),
+        Err(reason) => {
+            crate::logger::info(&format!("update check: stopped, {reason}"));
+            return CheckOutcome::Error("Could not check for updates.".into());
+        }
     };
-    let Some(info) = parse_release_json(&val) else {
-        return CheckOutcome::UpToDate { latest: CURRENT_VERSION.to_string() };
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    let meta = release_notes(&agent, &tag);
+    let (title, published_at, changelog) = match meta {
+        Some(v) => v,
+        None => (format!("Tonebox {version}"), String::new(), String::new()),
+    };
+    let installer_name = format!("Tonebox-Setup-{version}.exe");
+    let installer_url = format!("https://github.com/{GITHUB_REPO}/releases/download/{tag}/{installer_name}");
+    let info = ReleaseInfo {
+        tag_name: tag,
+        version,
+        title,
+        changelog,
+        published_at,
+        html_url: location,
+        installer_name: Some(installer_name),
+        installer_url: Some(installer_url.clone()),
+        installer_size: 0,
+        sha256_url: Some(format!("{installer_url}.sha256")),
     };
     if is_newer(CURRENT_VERSION, &info.version) {
         CheckOutcome::UpdateAvailable(info)
@@ -626,6 +822,47 @@ mod tests {
         assert!(is_newer("0.1.0-beta.1", "0.1.0"));
         assert!(!is_newer("0.1.1", "v0.1.1"));
         assert!(!is_newer("0.2.0", "v0.1.9"));
+    }
+
+    #[test]
+    fn the_tag_comes_out_of_the_redirect() {
+        assert_eq!(
+            tag_from_location("https://github.com/GekkeTovie/tonebox/releases/tag/v0.1.9"),
+            Some("v0.1.9".to_string())
+        );
+        assert_eq!(
+            tag_from_location("https://github.com/GekkeTovie/tonebox/releases/tag/v0.1.9/"),
+            Some("v0.1.9".to_string())
+        );
+        assert_eq!(tag_from_location("https://github.com/GekkeTovie/tonebox/releases"), None);
+    }
+
+    #[test]
+    fn a_start_waits_six_hours() {
+        let start = 1_000_000;
+        assert!(due_for_a_check(0, start));
+        assert!(!due_for_a_check(start, start));
+        assert!(!due_for_a_check(start, start + CHECK_EVERY_SECS - 1));
+        assert!(due_for_a_check(start, start + CHECK_EVERY_SECS));
+    }
+
+    #[test]
+    fn the_doses_are_named_in_words() {
+        assert_eq!(how_long_ago(10), "just now");
+        assert_eq!(how_long_ago(60), "1 minute ago");
+        assert_eq!(how_long_ago(90 * 60), "1 hour ago");
+        assert_eq!(how_long_ago(3 * 60 * 60 + 5), "3 hours ago");
+        assert_eq!(how_long_ago(2 * 24 * 60 * 60), "2 days ago");
+    }
+
+    #[test]
+    fn the_feed_notes_become_plain_text() {
+        // Exactly how the feed hands them over: the HTML is escaped.
+        let feed = "&lt;h2&gt;Wat er nieuw is&lt;/h2&gt;\n&lt;p&gt;&lt;strong&gt;Korter&lt;/strong&gt;&lt;/p&gt;\n&lt;ul&gt;\n&lt;li&gt;Een &amp;amp; twee&lt;/li&gt;\n&lt;li&gt;Drie &amp;#39;x&amp;#39;&lt;/li&gt;\n&lt;/ul&gt;";
+        assert_eq!(
+            html_to_text(feed),
+            "Wat er nieuw is\n\nKorter\n\n\u{2022} Een & twee\n\u{2022} Drie 'x'"
+        );
     }
 
     #[test]
