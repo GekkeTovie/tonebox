@@ -351,6 +351,9 @@ pub struct TonApp {
     frame: u64,
     started: Instant,
     launched_spotify: bool,
+    /// The apply after an update asks Spicetify not to start Spotify; Tonebox starts it hidden once
+    /// that apply is done.
+    start_after_apply: bool,
     /// Tonebox started the engine itself (so it also closes it).
     engine_owned: bool,
     /// Keep hiding Spotify's windows until then (they appear a moment after it starts).
@@ -529,6 +532,7 @@ impl TonApp {
             frame: 0,
             started: Instant::now(),
             launched_spotify: false,
+            start_after_apply: false,
             engine_owned: false,
             hide_until: None,
             last_hide: Instant::now(),
@@ -667,7 +671,7 @@ impl TonApp {
             if !before.is_empty() || had_settings {
                 crate::logger::info(&format!("Tonebox updated {} -> {}", if before.is_empty() { "an earlier version" } else { &before }, updater::CURRENT_VERSION));
                 if app.setup.found && app.setup.cli.is_some() {
-                    app.run_cli(vec![extensions::apply_command()], "spicetify apply");
+                    app.apply_after_update();
                 }
             }
         }
@@ -1344,6 +1348,16 @@ impl TonApp {
         if let Some(out) = out {
             self.notify(out);
             self.setup = SpicetifySetup::load();
+            // After an update: the player was left closed on purpose; start it hidden.
+            if std::mem::take(&mut self.start_after_apply) {
+                if engine::spotify_running() {
+                    // The last of Spotify is still closing: start it in a moment, the same way.
+                    self.restart_visible = false;
+                    self.restart_at = Some(Instant::now() + Duration::from_millis(1500));
+                } else {
+                    self.start_spotify(true);
+                }
+            }
             // Spicetify's own files may have changed with it: read the extension links again.
             self.mp_asked = false;
             self.apply_theme(ctx);
@@ -3267,6 +3281,15 @@ impl TonApp {
         engine::KEEP_LEAN.store(ours && self.settings.lean_engine && !self.engine_shown, Ordering::SeqCst);
     }
 
+    /// The apply that follows an update: Spicetify must not start Spotify itself, because that
+    /// window would appear on the person's screen. Tonebox starts the player hidden afterwards.
+    fn apply_after_update(&mut self) {
+        let mut apply = extensions::apply_command();
+        apply.insert(0, "-n".to_string());
+        self.start_after_apply = true;
+        self.run_cli(vec![apply], "spicetify apply");
+    }
+
     fn run_cli(&mut self, args: Vec<Vec<String>>, label: &str) {
         let Some(cli) = self.setup.cli.clone() else {
             self.notify("The spicetify command wasn't found.");
@@ -3286,8 +3309,16 @@ impl TonApp {
             let mut ok = true;
             for a in args {
                 // The apply step is the one a person looks for in the log, so name it as it is.
-                let is_apply = a.first().is_some_and(|s| s == "apply");
-                match std::process::Command::new(&cli).args(&a).arg("-q").output() {
+                let is_apply = a.iter().any(|s| s == "apply");
+                let mut c = std::process::Command::new(&cli);
+                c.args(&a).arg("-q");
+                // No console window: the person sees the page, not a terminal.
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt;
+                    c.creation_flags(0x0800_0000);
+                }
+                match c.output() {
                     Ok(o) => {
                         ok &= o.status.success();
                         let out = String::from_utf8_lossy(&o.stdout).to_string();

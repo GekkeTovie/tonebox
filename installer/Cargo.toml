@@ -2,7 +2,7 @@
 # Build Tonebox first (cargo build --release in app/), then this; build-installer.ps1 does both.
 [package]
 name = "tonebox-setup"
-version = "0.1.15"
+version = "0.1.16"
 edition = "2024"
 build = "build.rs"
 
