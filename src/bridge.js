@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 11;
+  const V = 12;
   const img = (u) => {
     if (!u) return "";
     if (u.startsWith("spotify:image:")) return "https://i.scdn.co/image/" + u.slice(14);
@@ -224,10 +224,30 @@ window.__tonebox = (() => {
         })),
       };
     },
-    // Hand playback to another device, the same call Spotify's own list makes.
+    // Hand playback to a device, the way Spotify's own list does it. This computer is not a target
+    // of a transfer: Spotify's own list asks it to pull the playback, and a transfer to it is
+    // accepted without moving anything. So it is asked to pull, and the result is checked.
     async transfer(id) {
-      await Spicetify.Platform.ConnectAPI.transferPlayback(id);
-      return "ok";
+      const C = Spicetify.Platform.ConnectAPI;
+      const state = () => (C.getState ? C.getState() : {});
+      const dev = (state().devices || []).find((d) => d.id === id) || {};
+      if (dev.isLocal) {
+        const T = Spicetify.Platform.ConnectTransferAPI;
+        if (!T || !T.pullToLocalDevice) throw new Error("Deze Spotify kan de bron niet naar deze computer verplaatsen. Start Spotify op deze computer en kies het nummer hier.");
+        await T.pullToLocalDevice({}, "move-playback");
+      } else {
+        await C.transferPlayback(id);
+      }
+      // Spotify answers a request even when it leaves the playback where it was, so wait until this
+      // device really plays it. If it does not, say why instead of pretending it worked.
+      for (let i = 0; i < 20; i++) {
+        await new Promise((r) => setTimeout(r, 250));
+        if ((state().activeDevice || {}).id === id) return "ok";
+      }
+      const other = (state().activeDevice || {}).name || "het andere apparaat";
+      throw new Error(dev.isLocal
+        ? "Spotify heeft de muziek niet naar deze computer verplaatst: die speelt nog op " + other + ". Zet Spotify daar uit en probeer het opnieuw."
+        : "Spotify heeft de muziek niet naar " + (dev.name || "dat apparaat") + " verplaatst: die speelt nog op " + other + ". Een gratis account kan de muziek niet naar een ander apparaat verplaatsen; daarvoor is Premium nodig.");
     },
     // Spotify's own play history, as its queue panel's "Recently played" tab shows it.
     async recent() {
