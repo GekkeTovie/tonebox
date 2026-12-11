@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 11;
+pub const HELPER_VERSION: u32 = 12;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
