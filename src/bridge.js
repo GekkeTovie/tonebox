@@ -191,8 +191,16 @@ window.__tonebox = (() => {
       } catch (e) {
         return empty;
       }
+      // Word moments ride along when Spotify sends them (its `syllables` list). It is empty for
+      // every track checked so far; the app then lights only the line.
       const lines = (r?.lyrics?.lines || [])
-        .map((l) => ({ ms: parseInt(l.startTimeMs || "0", 10) || 0, words: String(l.words || "").trim() }))
+        .map((l) => ({
+          ms: parseInt(l.startTimeMs || "0", 10) || 0,
+          words: String(l.words || "").trim(),
+          syllables: (Array.isArray(l.syllables) ? l.syllables : [])
+            .map((s) => ({ ms: parseInt(s.startTimeMs || s.startTime || "0", 10) || 0, text: String(s.text || s.words || "") }))
+            .filter((s) => s.text.trim()),
+        }))
         .filter((l) => l.words);
       return {
         why: lines.length ? "ok" : "missing",

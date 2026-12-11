@@ -8,6 +8,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::spicetify::SpicetifySetup;
 
+/// One word of a line with a moment of its own, from Spotify's `syllables` list. Spotify sends
+/// that list empty for every track we can reach (see the PR that added this), so it is used only
+/// when it really has entries: the page never makes a word up.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Syllable {
+    /// When this word starts, in milliseconds.
+    #[serde(default, alias = "startTimeMs", alias = "startTime")]
+    pub ms: u64,
+    #[serde(default, alias = "words")]
+    pub text: String,
+}
+
 /// One line of the lyrics, with when it starts (Spotify sends synced lyrics).
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Line {
@@ -15,6 +27,18 @@ pub struct Line {
     pub ms: u64,
     #[serde(default)]
     pub words: String,
+    /// Word moments, one per word, when the source sends them. Empty for every track checked so
+    /// far, and then nothing but the line lights up.
+    #[serde(default)]
+    pub syllables: Vec<Syllable>,
+}
+
+impl Line {
+    /// True when this line has word moments the page can glow. Lines without them keep the look
+    /// they had: only the line is lit.
+    pub fn word_timed(&self) -> bool {
+        self.syllables.iter().any(|s| !s.text.trim().is_empty())
+    }
 }
 
 /// Spotify's answer about one song: why it did or did not get lyrics, and the lines themselves.
@@ -53,6 +77,25 @@ impl Lyrics {
             return None;
         }
         self.lines.iter().rposition(|l| l.ms as f64 <= pos_ms)
+    }
+
+    /// The word of line `i` that plays at `pos_ms`: the last one that starts at or before it. None
+    /// when the line has no word moments, and none when `pos_ms` is outside the line (before it
+    /// starts, or from the moment the next line starts). A word is never guessed.
+    pub fn word_at(&self, i: usize, pos_ms: f64) -> Option<usize> {
+        if !self.timed() {
+            return None;
+        }
+        let line = self.lines.get(i)?;
+        if !line.word_timed() || pos_ms < line.ms as f64 {
+            return None;
+        }
+        if let Some(next) = self.lines.get(i + 1) {
+            if pos_ms >= next.ms as f64 {
+                return None;
+            }
+        }
+        line.syllables.iter().enumerate().rev().find(|(_, s)| !s.text.trim().is_empty() && s.ms as f64 <= pos_ms).map(|(k, _)| k)
     }
 
     /// Where a click on line `i` goes, or None when that line has no moment of its own. A line
@@ -185,7 +228,7 @@ mod tests {
     fn the_line_that_plays_follows_the_position() {
         let mut l = Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() };
         // Forty lines, three seconds apart: a long song, the way its lyrics arrive.
-        l.lines = (0..40).map(|i| Line { ms: 2_000 + i * 3_000, words: format!("line {i}") }).collect();
+        l.lines = (0..40).map(|i| Line { ms: 2_000 + i * 3_000, words: format!("line {i}"), ..Default::default() }).collect();
         assert_eq!(l.line_at(0.0), None, "before the first line nothing is lit");
         assert_eq!(l.line_at(2_000.0), Some(0));
         assert_eq!(l.line_at(4_999.0), Some(0));
@@ -194,10 +237,65 @@ mod tests {
         assert_eq!(l.line_at(600_000.0), Some(39), "after the last line it stays there");
     }
 
+    /// A timed line with one moment per word, the way a word-timed answer would arrive.
+    fn word_timed() -> Lyrics {
+        let mut l = Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() };
+        let mut first = Line { ms: 10_000, words: "When I get older".into(), ..Default::default() };
+        first.syllables = vec![
+            Syllable { ms: 10_000, text: "When".into() },
+            Syllable { ms: 10_400, text: "I".into() },
+            Syllable { ms: 10_800, text: "get".into() },
+            Syllable { ms: 11_300, text: "older".into() },
+        ];
+        l.lines = vec![first, Line { ms: 15_000, words: "Losing my mind".into(), ..Default::default() }];
+        l
+    }
+
+    #[test]
+    fn the_word_that_plays_follows_the_word_moments() {
+        let l = word_timed();
+        assert_eq!(l.word_at(0, 9_999.0), None, "before the line starts there is no word");
+        assert_eq!(l.word_at(0, 10_000.0), Some(0), "the first word starts exactly at the line");
+        assert_eq!(l.word_at(0, 10_200.0), Some(0), "the middle of the first word is still that word");
+        assert_eq!(l.word_at(0, 10_400.0), Some(1), "the next word takes over at its own moment");
+        assert_eq!(l.word_at(0, 10_401.0), Some(1), "just after that moment it is the next word");
+        assert_eq!(l.word_at(0, 14_999.0), Some(3), "the last word stays until the line ends");
+        assert_eq!(l.word_at(0, 15_000.0), None, "outside the line: the next one plays, without words");
+        assert_eq!(l.word_at(0, 600_000.0), None, "long after the line nothing is lit");
+        assert_eq!(l.word_at(9, 10_200.0), None, "there is no line 9");
+    }
+
+    #[test]
+    fn without_word_moments_only_the_line_is_lit() {
+        let mut l = Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() };
+        l.lines = vec![Line { ms: 2_000, words: "line without words times".into(), ..Default::default() }];
+        assert!(l.timed(), "the line itself is timed");
+        assert!(!l.lines[0].word_timed(), "but it has no word moments");
+        assert_eq!(l.word_at(0, 2_500.0), None, "so no word is lit up");
+        let mut unsynced = word_timed();
+        unsynced.sync = "UNSYNCED".into();
+        assert_eq!(unsynced.word_at(0, 10_200.0), None, "without line timing word timing means nothing");
+        let mut empty = word_timed();
+        empty.lines[0].syllables.clear();
+        assert_eq!(empty.word_at(0, 10_200.0), None, "an empty list lights no word");
+    }
+
+    #[test]
+    fn word_moments_arrive_from_spotify_or_not_at_all() {
+        let json = r#"{"sync":"LINE_SYNCED","lines":[{"ms":10000,"words":"When I get older",
+            "syllables":[{"ms":10000,"text":"When"},{"ms":10400,"text":"I"}]}]}"#;
+        let l: Lyrics = serde_json::from_str(json).unwrap();
+        assert_eq!(l.word_at(0, 10_450.0), Some(1));
+        // A line without the field (what Spotify sends today) keeps the old look.
+        let plain: Lyrics = serde_json::from_str(r#"{"sync":"LINE_SYNCED","lines":[{"ms":10000,"words":"No words times"}]}"#).unwrap();
+        assert!(!plain.lines[0].word_timed());
+        assert_eq!(plain.word_at(0, 10_450.0), None);
+    }
+
     #[test]
     fn a_click_goes_to_that_lines_own_moment() {
         let mut l = Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() };
-        l.lines = (0..40).map(|i| Line { ms: 2_000 + i * 3_000, words: format!("line {i}") }).collect();
+        l.lines = (0..40).map(|i| Line { ms: 2_000 + i * 3_000, words: format!("line {i}"), ..Default::default() }).collect();
         assert_eq!(l.jump_ms(0), Some(2_000));
         assert_eq!(l.jump_ms(12), Some(38_000));
         assert_eq!(l.jump_ms(39), Some(119_000));
@@ -207,7 +305,7 @@ mod tests {
     #[test]
     fn lyrics_without_timestamps_have_no_line_and_no_jump() {
         let mut l = Lyrics { sync: "UNSYNCED".into(), ..Default::default() };
-        l.lines = (0..10).map(|i| Line { ms: 0, words: format!("line {i}") }).collect();
+        l.lines = (0..10).map(|i| Line { ms: 0, words: format!("line {i}"), ..Default::default() }).collect();
         assert!(!l.timed(), "unsynced lines carry 0 and are not timed");
         assert_eq!(l.line_at(30_000.0), None);
         assert_eq!(l.jump_ms(3), None, "a line without a moment cannot be clicked");

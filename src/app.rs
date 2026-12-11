@@ -270,6 +270,21 @@ impl LyricsScroll {
     }
 }
 
+/// A lyrics line split into runs of spaces and runs of other characters. The n-th run that is
+/// not spaces is word n, which is how a word moment finds its place in the line. The text stays
+/// exactly as it is, so the line does not shift when one word is drawn on its own.
+fn line_runs(s: &str) -> Vec<(String, bool)> {
+    let mut out: Vec<(String, bool)> = Vec::new();
+    for ch in s.chars() {
+        let space = ch.is_whitespace();
+        match out.last_mut() {
+            Some((text, was_space)) if *was_space == space => text.push(ch),
+            _ => out.push((ch.to_string(), space)),
+        }
+    }
+    out
+}
+
 pub struct TonApp {
     setup: SpicetifySetup,
     settings: Settings,
@@ -2210,7 +2225,8 @@ impl TonApp {
         let timed = l.timed();
         // The player's own position, refreshed by the bridge four times a second while this page
         // is open (Cmd::LyricsWatch), so a line is lit when the song really is there.
-        let cur = l.line_at(self.progress_ms());
+        let pos = self.progress_ms();
+        let cur = l.line_at(pos);
         if cur != st.line {
             st.line = cur;
             st.follow = true;
@@ -2235,12 +2251,52 @@ impl TonApp {
             } else {
                 with_alpha(text, 0.72)
             };
-            let mut job = egui::text::LayoutJob::single_section(
-                line.words.clone(),
-                egui::TextFormat { font_id: font, color: col, extra_letter_spacing: if lit { 0.25 } else { 0.1 }, ..Default::default() },
-            );
+            // A line with word moments glows the word that plays. One moment per word is
+            // required: a list that does not line up with the words lights nothing, so the page
+            // never colours the wrong word.
+            let runs = if lit && line.word_timed() { line_runs(&line.words) } else { Vec::new() };
+            let words = runs.iter().filter(|(_, space)| !*space).count();
+            let moments = line.syllables.iter().filter(|s| !s.text.trim().is_empty()).count();
+            let word = if lit && words > 0 && words == moments { l.word_at(i, pos) } else { None };
+            let mut job = egui::text::LayoutJob::default();
+            if let Some(w) = word {
+                let mut k = 0usize;
+                for (part, space) in &runs {
+                    let here = !*space && k == w;
+                    let color = if here { mix(text, accent, 0.55) } else { col };
+                    job.append(part, 0.0, egui::TextFormat { font_id: font.clone(), color, extra_letter_spacing: if lit { 0.25 } else { 0.1 }, ..Default::default() });
+                    if !*space {
+                        k += 1;
+                    }
+                }
+            } else {
+                job = egui::text::LayoutJob::single_section(
+                    line.words.clone(),
+                    egui::TextFormat { font_id: font, color: col, extra_letter_spacing: if lit { 0.25 } else { 0.1 }, ..Default::default() },
+                );
+            }
             job.wrap = egui::text::TextWrapping { max_width: (width - 26.0).max(60.0), ..Default::default() };
             let galley = ui.painter().layout_job(job);
+            // Where that word sits on screen, read from the laid-out text itself. A word that
+            // wraps onto two rows is left alone: its glow would cover the whole line.
+            let word_rect = word.and_then(|w| {
+                let (mut chars, mut k) = (0usize, 0usize);
+                let (mut from, mut to) = (0usize, 0usize);
+                for (part, space) in &runs {
+                    let n = part.chars().count();
+                    if !*space {
+                        if k == w {
+                            from = chars;
+                            to = chars + n;
+                        }
+                        k += 1;
+                    }
+                    chars += n;
+                }
+                let a = galley.pos_from_cursor(egui::text::CCursor::new(from));
+                let b = galley.pos_from_cursor(egui::text::CCursor::new(to));
+                ((a.top() - b.top()).abs() < 1.0).then(|| Rect::from_min_max(pos2(a.left(), a.top()), pos2(b.left(), b.bottom())))
+            });
             let row_h = galley.size().y + if lit { 30.0 } else { 18.0 };
             let sense = if timed { Sense::click() } else { Sense::hover() };
             let (rect, resp) = ui.allocate_exact_size(vec2(width, row_h), sense);
@@ -2250,7 +2306,9 @@ impl TonApp {
                 let rx = (rect.width() * 0.6).max(120.0);
                 let ry = (rect.height() * 1.5).max(40.0);
                 let mut mesh = egui::Mesh::default();
-                mesh.colored_vertex(c, with_alpha(accent, 0.17 * pulse));
+                // With a word glowing, the line stays lit but softer, so the word stands out.
+                let line_glow = if word.is_some() { 0.10 } else { 0.17 };
+                mesh.colored_vertex(c, with_alpha(accent, line_glow * pulse));
                 let n = 32;
                 for k in 0..=n {
                     let a = k as f32 / n as f32 * std::f32::consts::TAU;
@@ -2261,6 +2319,29 @@ impl TonApp {
                 }
                 ui.painter().add(egui::Shape::mesh(mesh));
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 3.0)), 12.0, with_alpha(accent, 0.06 * pulse));
+                // The word's own glow, in the same colour and with the same slow breath. With
+                // less motion it does not breathe: the word is only brighter.
+                if let Some(wr) = word_rect {
+                    if !self.less_motion {
+                        // The rects from the galley are relative to its own corner, so they
+                        // are moved to where the words really sit on screen.
+                        let at = pos2(rect.left() + 13.0, rect.center().y - galley.size().y / 2.0);
+                        let wr = wr.translate(at.to_vec2());
+                        let wc = wr.center();
+                        let rx = wr.width() * 0.55 + 16.0;
+                        let ry = (wr.height() * 0.9).max(12.0);
+                        let mut wm = egui::Mesh::default();
+                        wm.colored_vertex(wc, with_alpha(accent, 0.30 * pulse));
+                        for k in 0..=20 {
+                            let a = k as f32 / 20.0 * std::f32::consts::TAU;
+                            wm.colored_vertex(wc + vec2(a.cos() * rx, a.sin() * ry), with_alpha(accent, 0.0));
+                        }
+                        for k in 1..=20u32 {
+                            wm.add_triangle(0, k, k + 1);
+                        }
+                        ui.painter().add(egui::Shape::mesh(wm));
+                    }
+                }
                 st.line_center = Some(rect.center().y);
             } else if timed && resp.hovered() {
                 ui.painter().rect_filled(rect, 12.0, with_alpha(text, 0.05));
