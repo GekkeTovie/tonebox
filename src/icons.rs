@@ -36,6 +36,13 @@ pub enum Icon {
     Bug,
     /// Microphone: the lyrics of the song that plays.
     Mic,
+    /// A screen with a speaker: the devices Spotify can play on.
+    Device,
+    /// A phone, a computer, a TV and a speaker, for the rows of that list.
+    Phone,
+    Computer,
+    Tv,
+    Speaker,
     Close,
     /// Minimize: one short bar.
     Minus,
@@ -209,6 +216,35 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
             p.line_segment([r.lerp_inside(vec2(0.72, 0.5)), r.lerp_inside(vec2(0.62, 0.62))], s);
             p.line_segment([r.lerp_inside(vec2(0.5, 0.62)), r.lerp_inside(vec2(0.5, 0.84))], s);
             p.line_segment([r.lerp_inside(vec2(0.34, 0.84)), r.lerp_inside(vec2(0.66, 0.84))], s);
+        }
+        Icon::Device => {
+            // A screen with a speaker beside it.
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.04, 0.16)), r.lerp_inside(vec2(0.62, 0.62))), 1.5, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([r.lerp_inside(vec2(0.33, 0.62)), r.lerp_inside(vec2(0.33, 0.8))], s);
+            p.line_segment([r.lerp_inside(vec2(0.18, 0.8)), r.lerp_inside(vec2(0.48, 0.8))], s);
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.7, 0.24)), r.lerp_inside(vec2(0.96, 0.86))), w * 0.08, s, eframe::egui::StrokeKind::Middle);
+            p.circle_filled(r.lerp_inside(vec2(0.83, 0.4)), w * 0.05, color);
+            p.circle_stroke(r.lerp_inside(vec2(0.83, 0.66)), w * 0.09, s);
+        }
+        Icon::Phone => {
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.3, 0.06)), r.lerp_inside(vec2(0.7, 0.94))), w * 0.1, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([r.lerp_inside(vec2(0.44, 0.16)), r.lerp_inside(vec2(0.56, 0.16))], s);
+        }
+        Icon::Computer => {
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.14, 0.14)), r.lerp_inside(vec2(0.86, 0.62))), 1.5, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([r.lerp_inside(vec2(0.5, 0.62)), r.lerp_inside(vec2(0.5, 0.8))], s);
+            p.line_segment([r.lerp_inside(vec2(0.3, 0.8)), r.lerp_inside(vec2(0.7, 0.8))], s);
+        }
+        Icon::Tv => {
+            // Wider and flatter than the computer, so the two read apart at 20 px.
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.02, 0.24)), r.lerp_inside(vec2(0.98, 0.68))), 1.5, s, eframe::egui::StrokeKind::Middle);
+            p.line_segment([r.lerp_inside(vec2(0.5, 0.68)), r.lerp_inside(vec2(0.5, 0.8))], s);
+            p.line_segment([r.lerp_inside(vec2(0.34, 0.8)), r.lerp_inside(vec2(0.66, 0.8))], s);
+        }
+        Icon::Speaker => {
+            p.rect_stroke(Rect::from_min_max(r.lerp_inside(vec2(0.28, 0.06)), r.lerp_inside(vec2(0.72, 0.94))), w * 0.1, s, eframe::egui::StrokeKind::Middle);
+            p.circle_stroke(r.lerp_inside(vec2(0.5, 0.3)), w * 0.08, s);
+            p.circle_stroke(r.lerp_inside(vec2(0.5, 0.66)), w * 0.14, s);
         }
         Icon::Bug => {
             let body = Rect::from_min_max(r.lerp_inside(vec2(0.28, 0.34)), r.lerp_inside(vec2(0.72, 0.86)));

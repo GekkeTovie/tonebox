@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 9;
+pub const HELPER_VERSION: u32 = 11;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -194,6 +194,51 @@ pub enum Cmd {
     /// `op` with `arg`, show `done` when it worked, then reload the library and these pages.
     Edit { op: &'static str, arg: Value, done: String, reload: Vec<String> },
     SetPort(u16),
+    /// The devices Spotify can play on (its "Connect to a device" list).
+    Devices,
+    /// Hand playback to that device, the way Spotify's own list does.
+    Transfer(String),
+}
+
+/// One device Spotify can play on, as its own "Connect to a device" list shows it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub struct Device {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    /// computer, smartphone, tablet, tv, speaker, castaudio, castvideo, ...
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub local: bool,
+    /// A Google Cast device (Spotify calls it zeroconf).
+    #[serde(default)]
+    pub zeroconf: bool,
+    /// Spotify can reach this device over Google Cast (`incarnation.available` has "cast").
+    #[serde(default)]
+    pub cast: bool,
+    #[serde(rename = "localNet", default)]
+    pub local_net: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub brand: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+/// What Spotify says about the devices it can play on.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct Devices {
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub devices: Vec<Device>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -225,6 +270,10 @@ pub enum Evt {
     Notice(String),
     /// What Spotify answered about the lyrics of the song that plays.
     Lyrics(Result<crate::lyrics::Lyrics, String>),
+    /// The devices Spotify can play on, or why they could not be read.
+    Devices(Result<Devices, String>),
+    /// Spotify's answer to a transfer: Ok when it accepted.
+    Transferred(Result<String, String>),
 }
 
 pub struct Bridge {
@@ -492,6 +541,16 @@ impl Worker {
             Cmd::Collect => {
                 let _ = self.raw("Memory.simulatePressureNotification", json!({"level": "critical"}));
                 let _ = self.raw("HeapProfiler.collectGarbage", json!({}));
+            }
+            Cmd::Devices => {
+                let r = self.call("devices()").and_then(|v| serde_json::from_value::<Devices>(v).map_err(|e| e.to_string()));
+                self.emit(Evt::Devices(r));
+            }
+            Cmd::Transfer(id) => {
+                // Spotify's own answer (a free account can refuse a device) goes back as it came.
+                let r = self.call(&format!("transfer({})", js_str(&id)));
+                self.emit(Evt::Transferred(r.map(|_| String::new())));
+                self.poll_state()?;
             }
             Cmd::SetPort(p) => {
                 self.port = p;
