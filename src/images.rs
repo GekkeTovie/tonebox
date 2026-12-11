@@ -11,7 +11,8 @@ use eframe::egui::{self, Color32, ColorImage, TextureHandle, TextureOptions};
 
 pub enum Slot {
     Loading,
-    Ready(TextureHandle, Color32),
+    /// The cover, its average colour, and a tiny blurred copy for a soft backdrop.
+    Ready(TextureHandle, Color32, TextureHandle),
     Failed,
 }
 
@@ -30,7 +31,7 @@ pub struct Images {
     used: HashMap<String, Instant>,
     last_sweep: Instant,
     req: Sender<String>,
-    done: Receiver<(String, Option<(ColorImage, Color32)>)>,
+    done: Receiver<(String, Option<(ColorImage, Color32, ColorImage)>)>,
 }
 
 fn cache_dir() -> PathBuf {
@@ -61,7 +62,11 @@ fn fetch(url: &str) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn decode(bytes: &[u8]) -> Option<(ColorImage, Color32)> {
+/// The blurred copy is 24 px wide: stretched over a page it is a wash of colour, not a picture,
+/// and it costs almost nothing to keep next to the cover.
+const BLUR_PX: u32 = 24;
+
+fn decode(bytes: &[u8]) -> Option<(ColorImage, Color32, ColorImage)> {
     let img = image::load_from_memory(bytes).ok()?.to_rgba8();
     let img = if img.width() > 320 { image::imageops::thumbnail(&img, 320, 320 * img.height() / img.width().max(1)) } else { img };
     // Average colour, for the gradient behind page headers.
@@ -75,7 +80,12 @@ fn decode(bytes: &[u8]) -> Option<(ColorImage, Color32)> {
     let n = n.max(1);
     let avg = Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8);
     let size = [img.width() as usize, img.height() as usize];
-    Some((ColorImage::from_rgba_unmultiplied(size, img.as_raw()), avg))
+    let cover = ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+    // Blur first, then shrink: the other way round keeps the hard edges of the small copy.
+    let soft = image::imageops::blur(&img, 9.0);
+    let small = image::imageops::thumbnail(&soft, BLUR_PX, BLUR_PX);
+    let blur = ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw());
+    Some((cover, avg, blur))
 }
 
 impl Images {
@@ -108,7 +118,11 @@ impl Images {
     pub fn pump(&mut self, ctx: &egui::Context) {
         while let Ok((url, out)) = self.done.try_recv() {
             let slot = match out {
-                Some((img, avg)) => Slot::Ready(ctx.load_texture(&url, img, TextureOptions::LINEAR), avg),
+                Some((img, avg, blur)) => Slot::Ready(
+                    ctx.load_texture(&url, img, TextureOptions::LINEAR),
+                    avg,
+                    ctx.load_texture(format!("{url}#blur"), blur, TextureOptions::LINEAR),
+                ),
                 None => Slot::Failed,
             };
             self.slots.insert(url, slot);
@@ -145,7 +159,7 @@ impl Images {
             return None;
         }
         match self.slots.get(url) {
-            Some(Slot::Ready(t, c)) => {
+            Some(Slot::Ready(t, c, _)) => {
                 let (id, c) = (t.id(), *c);
                 match self.used.get_mut(url) {
                     Some(at) => *at = Instant::now(),
@@ -161,6 +175,19 @@ impl Images {
                 let _ = self.req.send(url.to_string());
                 None
             }
+        }
+    }
+
+    /// The tiny blurred copy of a cover, for the lyrics backdrop. Asks for the cover when it is
+    /// new, so the wash arrives with the picture.
+    pub fn blurred(&mut self, url: &str) -> Option<egui::TextureId> {
+        if url.is_empty() {
+            return None;
+        }
+        let _ = self.get(url);
+        match self.slots.get(url) {
+            Some(Slot::Ready(_, _, b)) => Some(b.id()),
+            _ => None,
         }
     }
 
