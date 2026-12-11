@@ -122,7 +122,7 @@ fn enc(s: &str) -> String {
 }
 
 /// The name this client gives itself, as Karalyr asks for in its `X-Karalyr-Client` header.
-const KARALYR_CLIENT: &str = "Tonebox/0.1.15 (https://github.com/GekkeTovie/tonebox)";
+const KARALYR_CLIENT: &str = "Tonebox/0.1.16 (https://github.com/GekkeTovie/tonebox)";
 
 fn from_better_lyrics(req: &Request) -> Option<Vec<ExtLine>> {
     let url = format!(

@@ -42,6 +42,43 @@ pub const WINDOW: [f32; 2] = [780.0, 520.0];
 const TITLE_BAR: f32 = 40.0;
 const SIDE: f32 = 260.0;
 
+/// The working page stays this long, even when the work is done sooner: a window that flashes past
+/// tells nobody what happened.
+const MIN_WORKING: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// True when Windows itself speaks Dutch (LANGID 0x0413), so the window does too.
+fn dutch() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetUserDefaultUILanguage() -> u16;
+    }
+    unsafe { GetUserDefaultUILanguage() & 0x3ff == 0x13 }
+}
+
+/// One line in the person's own language.
+fn say(en: &'static str, nl: &'static str) -> &'static str {
+    if dutch() { nl } else { en }
+}
+
+/// The step list in Dutch, so not one English word is left when the window speaks Dutch.
+fn step_text(en: &'static str) -> &'static str {
+    if !dutch() {
+        return en;
+    }
+    match en {
+        "Closing Tonebox" => "Tonebox wordt gesloten",
+        "Copying Tonebox" => "Tonebox wordt gekopieerd",
+        "Adding the uninstaller" => "Weghalen wordt klaargezet",
+        "Registering with Windows" => "Aanmelden bij Windows",
+        "Making shortcuts" => "Snelkoppelingen worden gemaakt",
+        "Installing Spotify" => "Spotify wordt geinstalleerd",
+        "Installing Spicetify" => "Spicetify wordt geinstalleerd",
+        "Patching Spotify" => "De Spotify-weergave wordt bijgewerkt",
+        "Adding the Marketplace" => "De Marketplace wordt toegevoegd",
+        other => other,
+    }
+}
+
 const LOGO_PNG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tonebox-256.png"));
 
 pub fn logo_rgba() -> Option<image::RgbaImage> {
@@ -78,6 +115,8 @@ pub struct SetupApp {
     progress: Arc<Mutex<Progress>>,
     logo: Option<egui::TextureHandle>,
     started: Instant,
+    /// When the work started, for the least time the working page stays.
+    working_at: Option<Instant>,
     styled_window: bool,
     /// --screenshot: where to save the picture, frames drawn, and whether it was asked for.
     shot: Option<std::path::PathBuf>,
@@ -229,7 +268,7 @@ impl SetupApp {
             let size = [i.width() as usize, i.height() as usize];
             cc.egui_ctx.load_texture("logo", egui::ColorImage::from_rgba_unmultiplied(size, i.as_raw()), egui::TextureOptions::LINEAR)
         });
-        let mut app = SetupApp { mode, page: Page::Welcome, desktop: true, open_after: true, delete_settings: false, progress: Arc::default(), logo, started: Instant::now(), styled_window: false, shot, frames: 0, shot_asked: false };
+        let mut app = SetupApp { mode, page: Page::Welcome, desktop: true, open_after: true, delete_settings: false, progress: Arc::default(), logo, started: Instant::now(), working_at: None, styled_window: false, shot, frames: 0, shot_asked: false };
         // Pictures of the other pages, for checking the design (nothing is installed).
         if app.shot.is_some() {
             match page.as_deref() {
@@ -252,6 +291,10 @@ impl SetupApp {
     fn start(&mut self, ctx: &egui::Context) {
         *self.progress.lock().unwrap() = Progress::default();
         self.page = Page::Working;
+        self.working_at = Some(Instant::now());
+        // Above other windows while it works: an update must not hide behind Spotify, Tonebox or
+        // a helper that opens something.
+        self.topmost(true);
         let progress = self.progress.clone();
         let (mode, desktop, delete) = (self.mode, self.desktop, self.delete_settings);
         let ctx = ctx.clone();
@@ -264,6 +307,22 @@ impl SetupApp {
             progress.lock().unwrap().result = Some(r);
             ctx.request_repaint();
         });
+    }
+
+    /// Keeps this window above the others (`on`), or lets it go back in line.
+    fn topmost(&mut self, on: bool) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+            fn SetWindowPos(h: *mut std::ffi::c_void, after: *mut std::ffi::c_void, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
+        }
+        unsafe {
+            let h = FindWindowW(std::ptr::null(), setup::wide(crate::TITLE).as_ptr());
+            if !h.is_null() {
+                let after = if on { (-1isize) as *mut std::ffi::c_void } else { (-2isize) as *mut std::ffi::c_void };
+                SetWindowPos(h, after, 0, 0, 0, 0, 0x0003);
+            }
+        }
     }
 
     /// Rounded corners and a dark hairline border for the borderless window (Windows 11).
@@ -358,7 +417,7 @@ impl SetupApp {
         let chip = Rect::from_center_size(pos2(c.x, logo_rect.bottom() + 72.0), g.size() + vec2(20.0, 8.0));
         p.rect_filled(chip, 999.0, ACCENT_SOFT);
         p.text(chip.center(), Align2::CENTER_CENTER, v, semibold(12.0), TEXT);
-        paragraph(p, pos2(r.left() + 28.0, r.bottom() - 64.0), r.width() - 56.0, "Plays through Spotify's own app, with your own account.", regular(12.0), FAINT);
+        paragraph(p, pos2(r.left() + 28.0, r.bottom() - 64.0), r.width() - 56.0, say("Plays through Spotify's own app, with your own account.", "Speelt via Spotify's eigen app, met je eigen account."), regular(12.0), FAINT);
     }
 
     fn content(&mut self, ui: &mut Ui, r: Rect) {
@@ -416,31 +475,53 @@ impl SetupApp {
                 }
             }
             Page::Working => {
-                let (step, result) = {
+                let (mut step, result) = {
                     let g = self.progress.lock().unwrap();
                     (g.step, g.result.clone())
                 };
-                if let Some(r) = result {
-                    self.page = match r {
-                        Ok(w) => Page::Done(w),
-                        Err(e) => Page::Failed(e),
-                    };
-                    if matches!(self.page, Page::Done(_)) && self.open_after && self.mode != Mode::Uninstall {
-                        let _ = setup::launch();
+                let waited = self.working_at.map(|t| t.elapsed()).unwrap_or_default();
+                if let Some(r) = result.clone() {
+                    if waited >= MIN_WORKING {
+                        self.page = match r {
+                            Ok(w) => Page::Done(w),
+                            Err(e) => Page::Failed(e),
+                        };
+                        if matches!(self.page, Page::Done(_)) && self.open_after && self.mode != Mode::Uninstall {
+                            let _ = setup::launch();
+                        }
+                        ui.ctx().request_repaint();
+                        return;
                     }
-                    ui.ctx().request_repaint();
-                    return;
+                    // The work is already done; the window stays a moment so the person can read
+                    // what happens instead of seeing it flash past.
+                    step = self.steps().len();
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 let steps = self.steps();
-                label(&p, inner.left_top(), Align2::LEFT_TOP, match self.mode { Mode::Uninstall => "Removing", Mode::Update => "Updating", Mode::Install => "Installing" }, GOLD);
-                p.text(inner.left_top() + vec2(0.0, 22.0), Align2::LEFT_TOP, "Just a moment…", bold(24.0), TEXT);
+                let tag = match self.mode {
+                    Mode::Uninstall => say("Removing", "Verwijderen"),
+                    Mode::Update => say("Updating", "Bijwerken"),
+                    Mode::Install => say("Installing", "Installeren"),
+                };
+                label(&p, inner.left_top(), Align2::LEFT_TOP, tag, GOLD);
+                p.text(inner.left_top() + vec2(0.0, 22.0), Align2::LEFT_TOP, say("Just a moment…", "Even geduld…"), bold(24.0), TEXT);
                 // Progress bar (a full pill track, white fill), eased towards the current step.
                 let frac = ui.ctx().animate_value_with_time(egui::Id::unique("progress"), (step as f32 + 0.5) / steps.len() as f32, 0.35);
                 let track = Rect::from_min_size(pos2(inner.left(), inner.top() + 72.0), vec2(inner.width(), 6.0));
                 p.rect_filled(track, 3.0, BORDER_STRONG);
                 p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * frac, 6.0)), 3.0, ACCENT);
+                // One calm line that says what is happening now.
+                let note = match self.mode {
+                    Mode::Uninstall => say("Tonebox is being removed.", "Tonebox wordt weggehaald."),
+                    Mode::Update => say(
+                        "Tonebox is updating what Spotify shows. This takes about twenty seconds.",
+                        "Tonebox werkt de Spotify-weergave bij. Dit duurt ongeveer twintig seconden.",
+                    ),
+                    Mode::Install => say("Tonebox is setting up the player. This can take a few minutes.", "Tonebox zet de speler klaar. Dit kan een paar minuten duren."),
+                };
+                p.text(pos2(inner.left(), track.bottom() + 8.0), Align2::LEFT_TOP, note, regular(12.5), MUTED);
                 // Rows share the height that is left above the buttons, so a longer list fits.
-                let top = track.bottom() + 22.0;
+                let top = track.bottom() + 34.0;
                 let row = ((buttons_y - top - 12.0) / steps.len() as f32).clamp(22.0, 40.0);
                 let card = Rect::from_min_size(pos2(inner.left(), top), vec2(inner.width(), steps.len() as f32 * row + 12.0));
                 p.rect_filled(card, R_CARD, SURFACE);
@@ -460,7 +541,7 @@ impl SetupApp {
                         p.circle_stroke(dot, 7.0, Stroke::new(1.2, BORDER_STRONG));
                         (FAINT, regular(13.5))
                     };
-                    p.text(pos2(dot.x + 22.0, cy), Align2::LEFT_CENTER, *s, font, col);
+                    p.text(pos2(dot.x + 22.0, cy), Align2::LEFT_CENTER, step_text(s), font, col);
                 }
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             }
@@ -470,9 +551,21 @@ impl SetupApp {
                 p.circle_stroke(c, 28.0, Stroke::new(1.0, Color32::from_rgba_premultiplied(0x0f, 0x2c, 0x19, 0x33)));
                 check(&p, c, 26.0, EMERALD, 2.6);
                 let (tag, title, text) = match self.mode {
-                    Mode::Install => ("All set", "Tonebox is installed", "Find it in the Start menu any time. To remove it later, use Settings → Apps."),
-                    Mode::Update => ("All set", "Tonebox is updated", "Your settings, themes and scripts were kept."),
-                    Mode::Uninstall => ("Done", "Tonebox is removed", "Spotify and Spicetify are still installed. Thanks for using Tonebox."),
+                    Mode::Install => (
+                        say("All set", "Klaar"),
+                        say("Tonebox is installed", "Tonebox is geinstalleerd"),
+                        say("Find it in the Start menu any time. To remove it later, use Settings → Apps.", "Je vindt het in het startmenu. Weghalen kan later via Instellingen → Apps."),
+                    ),
+                    Mode::Update => (
+                        say("All set", "Klaar"),
+                        say("Tonebox is updated", "Tonebox is bijgewerkt"),
+                        say("Your settings, themes and scripts were kept.", "Je instellingen, thema's en scripts zijn gebleven."),
+                    ),
+                    Mode::Uninstall => (
+                        say("Done", "Klaar"),
+                        say("Tonebox is removed", "Tonebox is weggehaald"),
+                        say("Spotify and Spicetify are still installed. Thanks for using Tonebox.", "Spotify en Spicetify staan er nog. Bedankt voor het gebruiken van Tonebox."),
+                    ),
                 };
                 label(&p, pos2(inner.left(), inner.top() + 76.0), Align2::LEFT_TOP, tag, EMERALD);
                 p.text(pos2(inner.left(), inner.top() + 98.0), Align2::LEFT_TOP, title, bold(24.0), TEXT);
@@ -485,14 +578,14 @@ impl SetupApp {
                     paragraph(&p, note.min + vec2(12.0, 10.0), inner.width() - 24.0, &w, regular(12.5), GOLD);
                 }
                 if self.mode != Mode::Uninstall && !self.open_after {
-                    if button(ui, secondary, "Close", Kind::Secondary).clicked() {
+                    if button(ui, secondary, say("Close", "Sluiten"), Kind::Secondary).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                    if button(ui, primary, "Open Tonebox", Kind::Primary).clicked() {
+                    if button(ui, primary, say("Open Tonebox", "Tonebox openen"), Kind::Primary).clicked() {
                         let _ = setup::launch();
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
-                } else if button(ui, primary, "Close", Kind::Primary).clicked() {
+                } else if button(ui, primary, say("Close", "Sluiten"), Kind::Primary).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }

@@ -392,11 +392,17 @@ fn install_marketplace() -> Result<(), String> {
 }
 
 /// Runs the spicetify command; Spotify has to be closed for a patch.
+///
+/// `-n` (no restart) is always passed: Spicetify would otherwise start Spotify itself, and its
+/// window would appear on the person's screen in the middle of an update. Tonebox starts Spotify
+/// itself, on its own invisible desktop.
 #[cfg(windows)]
 fn run_spicetify(p: &Player, args: &[&str]) -> Result<(), String> {
     let cli = p.spicetify.clone().ok_or_else(|| "Spicetify's command is not there.".to_string())?;
     close_spotify();
-    run_command(&cli, args).map_err(|e| format!("Spicetify couldn't do `{}`: {e}", args.join(" ")))?;
+    let mut all: Vec<&str> = vec!["-n"];
+    all.extend_from_slice(args);
+    run_command(&cli, &all).map_err(|e| format!("Spicetify couldn't do `{}`: {e}", args.join(" ")))?;
     // Give Spotify's files a moment to settle before they are read again.
     std::thread::sleep(Duration::from_millis(800));
     Ok(())
@@ -404,7 +410,11 @@ fn run_spicetify(p: &Player, args: &[&str]) -> Result<(), String> {
 
 #[cfg(windows)]
 fn run_command(exe: &Path, args: &[&str]) -> Result<(), String> {
-    let out = std::process::Command::new(exe).args(args).output().map_err(|e| format!("{e}"))?;
+    use std::os::windows::process::CommandExt;
+    // Without this flag Windows opens a console window for every spicetify run, and the person
+    // sees a terminal appear and vanish during an update.
+    const NO_WINDOW: u32 = 0x0800_0000;
+    let out = std::process::Command::new(exe).args(args).creation_flags(NO_WINDOW).output().map_err(|e| format!("{e}"))?;
     if out.status.success() {
         return Ok(());
     }
