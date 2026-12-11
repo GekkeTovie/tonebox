@@ -113,6 +113,31 @@ pub fn parse_sha256_file(text: &str) -> Option<String> {
     }
 }
 
+/// The release body is Markdown for GitHub; the update window draws plain text.
+pub fn plain_changelog(body: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for raw in body.lines() {
+        let mut t = raw.trim().to_string();
+        while t.starts_with('#') {
+            t = t.trim_start_matches('#').trim_start().to_string();
+        }
+        if t.starts_with("- ") || t.starts_with("* ") {
+            t = format!("\u{2022} {}", &t[2..]);
+        }
+        let line = t.replace("**", "").replace('`', "");
+        if line.is_empty() {
+            if out.last().is_none_or(|l: &String| l.is_empty()) {
+                continue;
+            }
+        }
+        out.push(line);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    out.join("\n")
+}
+
 pub fn parse_release_json(v: &Value) -> Option<ReleaseInfo> {
     if v.get("draft").and_then(|b| b.as_bool()) == Some(true) {
         return None;
@@ -129,12 +154,7 @@ pub fn parse_release_json(v: &Value) -> Option<ReleaseInfo> {
         .filter(|s| !s.is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("Tonebox {version}"));
-    let changelog = v
-        .get("body")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let changelog = plain_changelog(v.get("body").and_then(|s| s.as_str()).unwrap_or(""));
     let published_at = v
         .get("published_at")
         .and_then(|s| s.as_str())
@@ -606,6 +626,15 @@ mod tests {
         assert!(is_newer("0.1.0-beta.1", "0.1.0"));
         assert!(!is_newer("0.1.1", "v0.1.1"));
         assert!(!is_newer("0.2.0", "v0.1.9"));
+    }
+
+    #[test]
+    fn the_changelog_reads_as_plain_text() {
+        let body = "## Wat er nieuw is\n\n**Een eigen titelbalk**\n- Een\n- Twee\n\n\n- Drie\n";
+        assert_eq!(
+            plain_changelog(body),
+            "Wat er nieuw is\n\nEen eigen titelbalk\n\u{2022} Een\n\u{2022} Twee\n\n\u{2022} Drie"
+        );
     }
 
     #[test]
