@@ -94,10 +94,14 @@ struct Settings {
     update_checked_at: u64,
     /// What that check found, for the line under the Check for updates button.
     update_last_result: String,
+    /// The lyrics window was open at the last close.
+    lyrics_window: bool,
+    /// Where the lyrics window stood: x, y, width, height.
+    lyrics_window_rect: [f32; 4],
 }
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new() }
+        Settings { theme: String::new(), scheme: String::new(), follow_spicetify: true, show_npv: true, show_left: true, cover_glow: true, minimize_spotify: false, right_w: RIGHT_DEFAULT, auto_start: true, hide_engine: true, quit_engine: true, lean_engine: true, custom_css: true, custom_js: false, auto_check_updates: true, skipped_version: String::new(), last_version: String::new(), update_checked_at: 0, update_last_result: String::new(), lyrics_window: false, lyrics_window_rect: [0.0, 0.0, 520.0, 720.0] }
     }
 }
 /// TONEBOX_TRACE=1 prints start-up timings (since the process started) for measuring, and every
@@ -327,6 +331,18 @@ pub struct TonApp {
     lyrics: Option<Result<crate::lyrics::Lyrics, String>>,
     /// The song that answer belongs to, so a new song asks again.
     lyrics_for: String,
+    /// The line that was lit last frame, so the list scrolls once per line and not every frame.
+    lyrics_line: Option<usize>,
+    /// When the window's size and spot were last written down (see lyrics_window).
+    lyrics_saved_at: Instant,
+    /// When the lyrics were last asked for, so a slow engine is asked at most once a second.
+    lyrics_asked_at: Instant,
+    /// The lyrics window (a second window of the same app) is open.
+    lyrics_popout: bool,
+    /// Where that window stood: x, y, width, height.
+    lyrics_win: [f32; 4],
+    /// The bridge was told to read the player's position often.
+    lyrics_watch: bool,
     /// The device list above the player bar's device button, while it is open.
     devices_open: bool,
     devices: Option<Result<Devices, String>>,
@@ -454,6 +470,12 @@ impl TonApp {
             report: crate::report_ui::ReportState::new(),
             lyrics: None,
             lyrics_for: String::new(),
+            lyrics_line: None,
+            lyrics_saved_at: Instant::now(),
+            lyrics_asked_at: Instant::now() - Duration::from_secs(5),
+            lyrics_popout: false,
+            lyrics_win: [0.0, 0.0, 520.0, 720.0],
+            lyrics_watch: false,
             devices_open: false,
             devices: None,
             devices_at: Instant::now() - Duration::from_secs(60),
@@ -466,6 +488,10 @@ impl TonApp {
             ext_done: Arc::new(Mutex::new(None)),
             ext_confirm_remove: None,
         };
+        // The lyrics window comes back, at the size and spot it had, if it was open at the last
+        // close. A --screenshot run opens one window only.
+        app.lyrics_popout = app.settings.lyrics_window && app.screenshot.is_none();
+        app.lyrics_win = app.settings.lyrics_window_rect;
         if booted {
             app.engine_owned = true;
             app.launched_spotify = true;
@@ -1918,13 +1944,33 @@ impl TonApp {
     // ---------------------------------------------------------------- main view
     /// Opens the lyrics page and asks Spotify for the lyrics of the song that plays right now.
     fn read_lyrics(&mut self) {
+        self.ask_lyrics();
+        self.go(Route::Lyrics);
+    }
+
+    /// Asks Spotify for the lyrics of the song that plays, without changing the page.
+    fn ask_lyrics(&mut self) {
         self.lyrics = None;
         self.lyrics_for = self.state.uri.clone();
-        self.go(Route::Lyrics);
+        self.lyrics_asked_at = Instant::now();
         if self.conn == Conn::Connected {
             self.bridge.send(Cmd::Lyrics);
         } else {
             self.lyrics = Some(Err("Spotify is not running, so there are no lyrics to read.".into()));
+        }
+    }
+
+    /// Asks again when nothing was asked yet or when the song changed. Nothing is asked while no
+    /// song plays, so an empty player does not send a question every frame.
+    fn ensure_lyrics(&mut self) {
+        if self.conn != Conn::Connected || self.state.uri.is_empty() {
+            return;
+        }
+        // "none" means the player had no song yet when the question was asked, so ask again now
+        // that one plays. At most once a second, so a slow engine is not flooded.
+        let unanswered = matches!(&self.lyrics, Some(Ok(l)) if l.why == "none");
+        if (self.state.uri != self.lyrics_for || unanswered) && self.lyrics_asked_at.elapsed() > Duration::from_secs(1) {
+            self.ask_lyrics();
         }
     }
 
@@ -1933,12 +1979,11 @@ impl TonApp {
         let sub = self.c("subtext");
         let accent = self.c("accent");
         // Nothing asked yet, or the song changed while this page is open: ask again.
-        if self.conn == Conn::Connected && self.lyrics_for.is_empty() {
-            self.read_lyrics();
-        } else if self.conn == Conn::Connected && self.lyrics.is_some() && self.state.uri != self.lyrics_for {
-            self.read_lyrics();
-        }
+        self.ensure_lyrics();
         self.header_gradient(ui, accent, 220.0);
+        // The answer as it was when this frame started, so the page can change it (a jump, the
+        // window) while it draws.
+        let answer = self.lyrics.clone();
         egui::ScrollArea::vertical().id_salt("lyrics").auto_shrink([false, false]).show(ui, |ui| {
             let pad = content_pad(ui.available_width());
             ui.add_space(28.0);
@@ -1955,6 +2000,15 @@ impl TonApp {
                         ui.label(egui::RichText::new(line).font(regular(15.0)).color(sub));
                     }
                 });
+                ui.add_space(20.0);
+                ui.vertical(|ui| {
+                    ui.add_space(20.0);
+                    // The same page in its own window, so it can go to a second screen.
+                    let label = if self.lyrics_popout { "Window is open" } else { "Open in a window" };
+                    if pill(ui, label, with_alpha(text, 0.10), text, Some(with_alpha(sub, 0.5))).clicked() && !self.lyrics_popout {
+                        self.set_lyrics_window(true);
+                    }
+                });
             });
             ui.add_space(20.0);
             ui.horizontal(|ui| {
@@ -1962,7 +2016,10 @@ impl TonApp {
                 ui.vertical(|ui| {
                     let inner = (ui.available_width() - pad).max(240.0);
                     ui.set_max_width(inner);
-                    match &self.lyrics {
+                    match &answer {
+                        None if self.state.uri.is_empty() => {
+                            ui.label(egui::RichText::new(crate::lyrics::empty_message("none")).font(regular(16.0)).color(sub));
+                        }
                         None => {
                             ui.horizontal(|ui| {
                                 ui.spinner();
@@ -1972,12 +2029,7 @@ impl TonApp {
                         Some(Err(e)) => {
                             ui.label(egui::RichText::new(e).font(regular(16.0)).color(sub));
                         }
-                        Some(Ok(l)) if l.has_lines() => {
-                            for line in &l.lines {
-                                ui.label(egui::RichText::new(&line.words).font(regular(18.0)).color(text));
-                                ui.add_space(2.0);
-                            }
-                        }
+                        Some(Ok(l)) if l.has_lines() => self.lyrics_lines(ui),
                         Some(Ok(l)) => {
                             ui.label(egui::RichText::new(crate::lyrics::empty_message(&l.why)).font(regular(16.0)).color(sub));
                         }
@@ -1985,6 +2037,183 @@ impl TonApp {
                 });
             });
             ui.add_space(28.0);
+        });
+    }
+
+    /// The lines of the lyrics: the one that plays is brighter, the list follows it, and a line
+    /// with a moment of its own moves the song there when it is clicked.
+    fn lyrics_lines(&mut self, ui: &mut Ui) {
+        let Some(Ok(l)) = self.lyrics.clone() else { return };
+        let (text, sub, accent) = (self.c("text"), self.c("subtext"), self.c("accent"));
+        // Only Spotify's own line-synced answer has moments; see Lyrics::timed.
+        let timed = l.timed();
+        // The player's own position, refreshed by the bridge four times a second while this page
+        // is open (Cmd::LyricsWatch), so a line is lit when the song really is there.
+        let cur = l.line_at(self.progress_ms());
+        self.lyrics_line = cur;
+        let width = ui.available_width();
+        for (i, line) in l.lines.iter().enumerate() {
+            let lit = Some(i) == cur;
+            let col = if lit { accent } else if timed { mix(text, sub, 0.35) } else { text };
+            let font = if lit { bold(19.0) } else { regular(19.0) };
+            let galley = ui.painter().layout(line.words.clone(), font, col, (width - 20.0).max(40.0));
+            let sense = if timed { Sense::click() } else { Sense::hover() };
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, galley.size().y + 12.0), sense);
+            if lit {
+                ui.painter().rect_filled(rect, 8.0, with_alpha(accent, 0.13));
+            } else if timed && resp.hovered() {
+                ui.painter().rect_filled(rect, 8.0, with_alpha(text, 0.06));
+            }
+            ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, col);
+            if timed {
+                // A line with a moment shows a hand and says where it goes: one without a moment
+                // shows neither, so it does not look like it can be clicked.
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.on_hover_text(format!("Jump to {}", fmt_ms(line.ms as f64))).clicked() {
+                    if let Some(ms) = l.jump_ms(i) {
+                        self.jump_to(ms);
+                    }
+                }
+            }
+            // The list follows the song: when the lit line leaves the view, it is brought back to
+            // the middle. A line that is already in view is left alone, so the page does not jump.
+            if lit {
+                let view = ui.clip_rect();
+                if rect.top() < view.top() + 8.0 || rect.bottom() > view.bottom() - 8.0 {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
+            }
+            ui.add_space(2.0);
+        }
+    }
+
+    /// Moves playback to a lyric line's own moment. Only a line that has one calls this.
+    fn jump_to(&mut self, ms: u64) {
+        let from = self.progress_ms();
+        self.state.pos = ms as f64;
+        self.state_at = Instant::now();
+        crate::logger::info(&format!("lyrics: jump from {:.0} ms to {ms} ms", from));
+        self.control("seek", json!(ms as i64));
+        self.notify(format!("Jumped to {}", fmt_ms(ms as f64)));
+    }
+
+    /// Opens or closes the lyrics window, and keeps that choice for the next start.
+    fn set_lyrics_window(&mut self, on: bool) {
+        if self.lyrics_popout == on {
+            return;
+        }
+        self.lyrics_popout = on;
+        self.settings.lyrics_window = on;
+        self.settings.lyrics_window_rect = self.lyrics_win;
+        self.save_settings();
+        crate::logger::info(if on { "lyrics window: opened" } else { "lyrics window: closed" });
+    }
+
+    /// The lyrics in a window of their own, next to the main one, so they can go to a second
+    /// screen. It has its own title bar and close button, and it comes back where it stood.
+    fn lyrics_window(&mut self, ctx: &egui::Context) {
+        if !self.lyrics_popout {
+            return;
+        }
+        let id = egui::ViewportId::from_hash_of("tonebox-lyrics-window");
+        let [x, y, w, h] = self.lyrics_win;
+        let mut builder = egui::ViewportBuilder::default()
+            .with_title("Tonebox · Lyrics")
+            .with_app_id("tonebox-lyrics")
+            .with_inner_size([w.max(340.0), h.max(320.0)])
+            .with_min_inner_size([300.0, 260.0])
+            .with_resizable(true)
+            .with_decorations(true)
+            .with_icon(std::sync::Arc::new(logo_icon()));
+        // A remembered spot is used only once it means something: (0, 0) is "never moved".
+        if x.is_finite() && y.is_finite() && (x.abs() > 1.0 || y.abs() > 1.0) {
+            builder = builder.with_position([x, y]);
+        }
+        let app: &mut TonApp = self;
+        ctx.show_viewport_immediate(id, builder, |ctx, _class| {
+            let bg = app.c("main");
+            egui::CentralPanel::default().frame(Frame::NONE.fill(bg)).show(ctx, |ui| app.lyrics_window_body(ui));
+            if ctx.input(|i| i.viewport().close_requested()) {
+                app.set_lyrics_window(false);
+            }
+            // Where it stood, for the next start.
+            if let Some(o) = ctx.input(|i| i.viewport().outer_rect) {
+                app.lyrics_win[0] = o.left();
+                app.lyrics_win[1] = o.top();
+            }
+            if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+                app.lyrics_win[2] = r.width();
+                app.lyrics_win[3] = r.height();
+            }
+            // A moved or resized window is written down at most every two seconds, so a drag does
+            // not write the file on every frame.
+            let moved = app.lyrics_win.iter().zip(app.settings.lyrics_window_rect.iter()).any(|(a, b)| (a - b).abs() > 1.0);
+            if moved && app.lyrics_saved_at.elapsed() > Duration::from_secs(2) {
+                app.settings.lyrics_window_rect = app.lyrics_win;
+                app.save_settings();
+                app.lyrics_saved_at = Instant::now();
+            }
+        });
+    }
+
+    /// What the lyrics window shows: the song, a close button and the lines.
+    fn lyrics_window_body(&mut self, ui: &mut Ui) {
+        // This window can be the only lyrics page on screen, so it asks for them itself.
+        self.ensure_lyrics();
+        let (text, sub) = (self.c("text"), self.c("subtext"));
+        let answer = self.lyrics.clone();
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_space(16.0);
+            ui.vertical(|ui| {
+                ui.label(egui::RichText::new("Lyrics").font(bold(24.0)).color(text));
+                let line = match &answer {
+                    Some(Ok(l)) if l.has_lines() => {
+                        if l.artist.trim().is_empty() { l.name.clone() } else { format!("{} · {}", l.name, l.artist) }
+                    }
+                    _ => self.state.name.clone(),
+                };
+                if !line.trim().is_empty() {
+                    ui.label(egui::RichText::new(line).font(regular(13.0)).color(sub));
+                }
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
+                if icon_button(ui, Icon::Close, 30.0, 0.5, sub, text, true).on_hover_text("Close this window").clicked() {
+                    self.set_lyrics_window(false);
+                }
+            });
+        });
+        ui.add_space(10.0);
+        egui::ScrollArea::vertical().id_salt("lyrics-window").auto_shrink([false, false]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                ui.vertical(|ui| {
+                    let inner = (ui.available_width() - 14.0).max(200.0);
+                    ui.set_max_width(inner);
+                    match &answer {
+                        None if self.state.uri.is_empty() => {
+                            ui.label(egui::RichText::new(crate::lyrics::empty_message("none")).font(regular(14.0)).color(sub));
+                        }
+                        None => {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(egui::RichText::new("Looking for the lyrics…").font(regular(14.0)).color(sub));
+                            });
+                        }
+                        Some(Err(e)) => {
+                            ui.label(egui::RichText::new(e).font(regular(14.0)).color(sub));
+                        }
+                        Some(Ok(l)) if l.has_lines() => self.lyrics_lines(ui),
+                        Some(Ok(l)) => {
+                            ui.label(egui::RichText::new(crate::lyrics::empty_message(&l.why)).font(regular(14.0)).color(sub));
+                        }
+                    }
+                });
+            });
+            ui.add_space(20.0);
         });
     }
 
@@ -4406,6 +4635,17 @@ impl eframe::App for TonApp {
                     });
                 }
             }
+        }
+        // The lyrics window is a second viewport of the same app, drawn after the main window.
+        if self.screenshot.is_none() {
+            self.lyrics_window(&ctx);
+        }
+        // While a lyrics page is on screen, the bridge reads the player's own position often, so
+        // the lit line follows the real song and not a clock of our own.
+        let want = self.lyrics_popout || self.route == Route::Lyrics;
+        if want != self.lyrics_watch {
+            self.lyrics_watch = want;
+            self.bridge.send(Cmd::LyricsWatch(want));
         }
         let _ = self.screenshot_ready();
     }
