@@ -912,9 +912,9 @@ impl TonApp {
                 ui.label(egui::RichText::new(&rel.title).font(bold(20.0)).color(text));
                 ui.add_space(4.0);
                 let meta = if rel.published_at.is_empty() {
-                    format!("Installed v{}  →  v{}", updater::CURRENT_VERSION, rel.version)
+                    format!("Installed v{}  ·  newest v{}", updater::CURRENT_VERSION, rel.version)
                 } else {
-                    format!("Installed v{}  →  v{}  ·  {}", updater::CURRENT_VERSION, rel.version, rel.published_at)
+                    format!("Installed v{}  ·  newest v{}  ·  {}", updater::CURRENT_VERSION, rel.version, rel.published_at)
                 };
                 ui.label(egui::RichText::new(meta).font(regular(13.0)).color(sub));
                 ui.add_space(12.0);
