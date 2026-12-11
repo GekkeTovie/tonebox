@@ -459,10 +459,11 @@ impl TonApp {
         });
         if app.screenshot.is_none() {
             engine::start_watchdog();
-            if app.settings.auto_check_updates {
-                app.update_status = "Checking GitHub for updates…".into();
-                app.update_check = Some(updater::spawn_check(cc.egui_ctx.clone(), false));
-            }
+        }
+        // Also in a --screenshot run, so the update window can be photographed.
+        if app.settings.auto_check_updates {
+            app.update_status = "Checking GitHub for updates…".into();
+            app.update_check = Some(updater::spawn_check(cc.egui_ctx.clone(), false));
         }
         // Last session: draw it straight away; the engine's live data replaces it.
         if let Some(c) = std::fs::read_to_string(cache_path()).ok().and_then(|t| serde_json::from_str::<SessionCache>(&t).ok()) {
