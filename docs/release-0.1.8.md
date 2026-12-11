@@ -23,8 +23,9 @@
 
 ## Testen
 
-- `cargo test`: 39 tests, allemaal groen (Windows, na het samenvoegen van beide takken).
+- `cargo test`: 40 tests, allemaal groen (Windows, na het samenvoegen van beide takken).
 - Linux: 39 tests groen op Ubuntu 24.04, Debian 12 en Arch (`docs/linux-test.md`).
+- De changelog in het updatevenster leest als platte tekst: koppen, vet en backticks worden weggehaald en een streepje wordt een punt.
 - De updater is met de hand uitgeprobeerd: een build met versienummer 0.1.7 zag 0.1.8 staan en opende het updatevenster; een build op 0.1.8 meldde "alles bij de tijd"; zonder bereikbaar adres kwam er geen venster en startte Tonebox gewoon door.
 
 ## Installeren
