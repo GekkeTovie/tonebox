@@ -287,6 +287,29 @@ window.__tonebox = (() => {
       const r = await Spicetify.Platform.LibraryAPI.getTracks({ limit: 1000, offset: 0 });
       return { name: "Liked Songs", sub: "Playlist", owner: "", img: "", ctx: "spotify:collection:tracks", tracks: (r.items || []).map(fromPlatformTrack) };
     },
+    // Which of these playlists already hold the song, with the row uid needed to take it out
+    // again. Only reads the playlists the person can edit, four at a time.
+    async playlistMembership(trackUri, playlistUris) {
+      const out = {};
+      const uris = (Array.isArray(playlistUris) ? playlistUris : [])
+        .filter((u) => typeof u === "string" && u.startsWith("spotify:playlist:"));
+      if (typeof trackUri !== "string" || !trackUri.startsWith("spotify:")) return out;
+      let next = 0;
+      const worker = async () => {
+        while (next < uris.length) {
+          const playlist = uris[next++];
+          try {
+            const c = await Spicetify.Platform.PlaylistAPI.getContents(playlist, { limit: 10000 });
+            const hit = (c.items || []).find((i) => i && i.uri === trackUri);
+            out[playlist] = hit ? { in: true, uid: String(hit.uid || "") } : { in: false, uid: "" };
+          } catch (e) {
+            out[playlist] = { in: false, uid: "", error: true };
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(4, uris.length) }, worker));
+      return out;
+    },
     // A user-selected real playlist, using the same client read as every playlist.
     // No dispatch based on Free/Premium, automatic playback or private endpoint fallback.
     async weekly(uri, expected) {

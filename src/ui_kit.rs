@@ -109,34 +109,55 @@ mod tests {
     }
 }
 
+/// The cover URLs in a card's image address: one URL, or four for a 2x2 collage (`a|b|c|d`).
+fn cover_urls(url: &str) -> Vec<&str> {
+    url.split('|').filter(|s| !s.is_empty()).collect()
+}
+
+/// Draws the loaded cover pieces: one picture, or four tiles for a 2x2 collage. An empty spot
+/// keeps `empty`. Returns the first average colour that was drawn, or None when no picture was.
+fn paint_cover_pieces(
+    p: &Painter,
+    rect: Rect,
+    r: f32,
+    pieces: &[Option<(egui::TextureId, Color32)>],
+    tint: Color32,
+    empty: Color32,
+) -> Option<Color32> {
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    let mut avg = None;
+    if pieces.len() >= 4 {
+        let size = rect.size() / 2.0;
+        for (i, piece) in pieces.iter().take(4).enumerate() {
+            let cell = Rect::from_min_size(rect.min + vec2((i % 2) as f32, (i / 2) as f32) * size, size);
+            if let Some((tex, c)) = piece {
+                avg.get_or_insert(*c);
+                let shape = egui::epaint::RectShape::filled(cell, corner_for(i, r), tint)
+                    .with_texture(*tex, uv);
+                p.add(egui::Shape::Rect(shape));
+            } else {
+                p.rect_filled(cell, corner_for(i, r), empty);
+            }
+        }
+    } else if let Some((tex, c)) = pieces.first().copied().flatten() {
+        let shape = egui::epaint::RectShape::filled(rect, egui::CornerRadius::same(r.min(255.0) as u8), tint)
+            .with_texture(tex, uv);
+        p.add(egui::Shape::Rect(shape));
+        avg = Some(c);
+    }
+    avg
+}
+
 /// Cover art: one image, or a 2x2 mosaic when the URL lists four ("a|b|c|d").
 pub fn cover(p: &Painter, images: &mut Images, rect: Rect, url: &str, radius: f32, round: bool, placeholder: Color32, fg: Color32) -> Option<Color32> {
     let r = if round { rect.width() / 2.0 } else { radius };
-    let parts: Vec<&str> = url.split('|').filter(|s| !s.is_empty()).collect();
-    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    let mut avg = None;
-    if parts.len() >= 4 {
-        let mut any = false;
-        for (i, u) in parts.iter().take(4).enumerate() {
-            let cell = Rect::from_min_size(rect.min + vec2((i % 2) as f32, (i / 2) as f32) * rect.size() / 2.0, rect.size() / 2.0);
-            if let Some((tex, c)) = images.get(u) {
-                any = true;
-                avg.get_or_insert(c);
-                p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(cell, corner_for(i, r), Color32::WHITE).with_texture(tex, uv)));
-            } else {
-                p.rect_filled(cell, corner_for(i, r), placeholder);
-            }
-        }
-        if any {
-            return avg;
-        }
-    } else if let Some(u) = parts.first() {
-        if let Some((tex, c)) = images.get(u) {
-            p.add(egui::Shape::Rect(egui::epaint::RectShape::filled(rect, egui::CornerRadius::same(r.min(255.0) as u8), Color32::WHITE).with_texture(tex, uv)));
-            return Some(c);
-        }
+    let urls = cover_urls(url);
+    let take = if urls.len() >= 4 { 4 } else { urls.len().min(1) };
+    let pieces: Vec<Option<(egui::TextureId, Color32)>> = urls.iter().take(take).map(|u| images.get(u)).collect();
+    if let Some(avg) = paint_cover_pieces(p, rect, r, &pieces, Color32::WHITE, placeholder) {
+        return Some(avg);
     }
-    if parts.len() < 4 {
+    if pieces.len() < 4 {
         p.rect_filled(rect, r, placeholder);
         // Neutral placeholder: a simple note made of a circle and a stem.
         let c = rect.center();
@@ -145,7 +166,7 @@ pub fn cover(p: &Painter, images: &mut Images, rect: Rect, url: &str, radius: f3
         p.line_segment([c + vec2(s * 0.1, s * 0.7), c + vec2(s * 0.1, -s * 1.1)], Stroke::new((s * 0.22).max(1.0), fg));
         p.line_segment([c + vec2(s * 0.1, -s * 1.1), c + vec2(s * 0.9, -s * 0.7)], Stroke::new((s * 0.22).max(1.0), fg));
     }
-    avg
+    None
 }
 
 fn corner_for(i: usize, r: f32) -> egui::CornerRadius {
@@ -212,6 +233,68 @@ pub fn menu_action(ui: &mut Ui, icon: Icon, label: &str, shortcut: Option<egui::
         })
     });
     MenuActivation { response, by_key }
+}
+
+/// The cover pieces of a menu row: one picture, or four for Spotify's 2x2 playlist collage.
+/// Playlist covers arrive as URLs joined by `|` in that case, as in the page covers.
+#[derive(Clone, Default)]
+pub struct MenuCover {
+    parts: Vec<Option<(egui::TextureId, Color32)>>,
+}
+
+impl MenuCover {
+    /// Ask the image loader for the cover pieces. A piece that is still loading stays empty.
+    pub fn load(images: &mut Images, url: &str) -> Self {
+        let urls = cover_urls(url);
+        let take = if urls.len() >= 4 { 4 } else { urls.len().min(1) };
+        MenuCover { parts: urls.iter().take(take).map(|u| images.get(u)).collect() }
+    }
+}
+
+/// A menu row for a playlist: a small square picture before the name, and an optional status icon
+/// on the right. The picture shows the loaded cover; without one a neutral picture stands in.
+pub fn menu_picture_action(
+    ui: &mut Ui,
+    cover: MenuCover,
+    status: Option<Icon>,
+    label: &str,
+    enabled: bool,
+) -> MenuActivation {
+    let width = (ui.ctx().content_rect().width() - 24.0).clamp(72.0, 216.0);
+    let picture = egui::Atom::paint(Vec2::splat(20.0), move |ui, a| {
+        let p = ui.painter();
+        let rect = a.rect;
+        let tint = if ui.is_enabled() {
+            Color32::WHITE
+        } else {
+            Color32::from_white_alpha(110)
+        };
+        let empty = with_alpha(a.fallback_text_color, 0.16);
+        // A collage with nothing loaded yet shows the neutral mark instead of empty tiles.
+        let drawn = if cover.parts.len() >= 4 && !cover.parts.iter().any(Option::is_some) {
+            None
+        } else {
+            paint_cover_pieces(p, rect, 4.0, &cover.parts, tint, empty)
+        };
+        if drawn.is_none() {
+            p.rect_filled(rect, 4.0, empty);
+            icons::paint(
+                p,
+                rect.shrink(4.0),
+                Icon::Library,
+                with_alpha(a.fallback_text_color, 0.85),
+            );
+        }
+    });
+    let mut button = egui::Button::new((picture, label))
+        .min_size(vec2(width, 26.0))
+        .gap(7.0)
+        .truncate();
+    if let Some(icon) = status {
+        button = button.right_text(menu_glyph(icon));
+    }
+    let response = ui.add_enabled(enabled, button);
+    MenuActivation { response, by_key: false }
 }
 
 /// A round icon button. `size` is the hit area; the icon is drawn at `icon_frac` of it.

@@ -2,6 +2,7 @@
 //! `spotify_launch_flags` Spicetify sets). Spotify keeps streaming, showing
 //! its rules and playing its ads; this side only reads state and presses buttons.
 
+use std::collections::HashMap;
 use std::net::TcpStream;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -115,6 +116,20 @@ pub struct Card {
     /// You made it.
     #[serde(default)]
     pub own: bool,
+}
+
+/// One playlist's answer about a song: whether it is in it, and the row uid to remove it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+pub struct PlaylistHit {
+    #[serde(rename = "in", default)]
+    pub present: bool,
+    #[serde(default)]
+    pub uid: String,
+    #[serde(default)]
+    pub error: bool,
+    /// The window is waiting for a fresh answer after an edit; never sent by the page.
+    #[serde(skip)]
+    pub pending: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -267,6 +282,8 @@ pub enum Cmd {
     Devices,
     /// Hand playback to that device, the way Spotify's own list does.
     Transfer(String),
+    /// Check which of these editable playlists already hold this song.
+    PlaylistMembership { uri: String, playlists: Vec<String> },
 }
 
 /// One device Spotify can play on, as its own "Connect to a device" list shows it.
@@ -355,6 +372,12 @@ pub enum Evt {
     Devices(Result<Devices, String>),
     /// Spotify's answer to a transfer: Ok when it accepted.
     Transferred(Result<String, String>),
+    /// The answer for Cmd::PlaylistMembership: song uri, playlists asked, map by playlist uri.
+    PlaylistMembership {
+        uri: String,
+        playlists: Vec<String>,
+        result: Result<HashMap<String, PlaylistHit>, String>,
+    },
 }
 
 /// How many failed reads in a row mean the engine is not loading at all (about twenty seconds).
@@ -784,6 +807,13 @@ impl Worker {
                         }
                     }
                 }
+            }
+            Cmd::PlaylistMembership { uri, playlists } => {
+                let lists_js = serde_json::to_string(&playlists).unwrap_or_else(|_| "[]".into());
+                let result = self
+                    .call(&format!("playlistMembership({},{})", js_str(&uri), lists_js))
+                    .and_then(|v| serde_json::from_value::<HashMap<String, PlaylistHit>>(v).map_err(|e| e.to_string()));
+                self.emit(Evt::PlaylistMembership { uri, playlists, result });
             }
             Cmd::WindowState(state) => {
                 self.keep_min &= state == "minimized";
@@ -1261,6 +1291,29 @@ mod tests {
     fn library_fixture_page(account: &str, status: &str) -> Value {
         json!({"account":account, "cards": if status=="ok" {json!([{"type":"playlist","uri":"spotify:playlist:0000000000000000000001","name":"Fixture"}])}else{json!([])},
             "spotify":[], "personalized":[], "next":null,"status":status,"retry":if status=="limited"{120}else{0}})
+    }
+
+    #[test]
+    fn playlist_membership_reads_each_playlist_and_reports_the_uid() {
+        let (mut w, rx, server) = library_worker_fixture(vec![(
+            "playlistMembership(\"spotify:track:abc\",[\"spotify:playlist:p1\"])",
+            json!({"spotify:playlist:p1":{"in":true,"uid":"uid-1"}}),
+        )]);
+        w.handle(Cmd::PlaylistMembership { uri: "spotify:track:abc".into(), playlists: vec!["spotify:playlist:p1".into()] }).unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                &events[..],
+                [Evt::PlaylistMembership { uri, playlists, result: Ok(hits) }]
+                    if uri == "spotify:track:abc"
+                        && playlists == &vec!["spotify:playlist:p1".to_string()]
+                        && hits["spotify:playlist:p1"].present
+                        && hits["spotify:playlist:p1"].uid == "uid-1"
+                        && !hits["spotify:playlist:p1"].pending
+            ),
+            "unexpected events: {events:?}"
+        );
+        assert_eq!(server.join().unwrap().len(), 1);
     }
 
     #[test]

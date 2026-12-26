@@ -17,7 +17,7 @@ use crate::glyphs;
 use crate::engine;
 use crate::extensions;
 use crate::fullscreen;
-use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Device, Devices, Evt, Info, PlayerState, SearchResult, Track};
+use crate::bridge::{self, Bridge, Card, Cmd, Collection, Conn, Device, Devices, Evt, Info, PlayerState, PlaylistHit, SearchResult, Track};
 use crate::icons::{self, Icon};
 use crate::images::Images;
 use crate::player_setup::{self, Player};
@@ -123,6 +123,21 @@ fn library_edit_op(save: bool) -> &'static str {
     } else {
         "libRemove"
     }
+}
+
+/// The player bar's Liked check menu: which editable playlists already hold the playing song.
+#[derive(Clone, Debug)]
+struct PlaylistCheck {
+    uri: String,
+    playlists: Vec<String>,
+    state: PlaylistCheckState,
+}
+
+#[derive(Clone, Debug)]
+enum PlaylistCheckState {
+    Loading,
+    Ready(HashMap<String, PlaylistHit>),
+    Failed,
 }
 
 /// The public Spotify page kind for a card, or None for collections and folders.
@@ -585,6 +600,8 @@ pub struct TonApp {
     selected: Option<String>,
     /// A Save/Saved click shown before Spotify confirmed it, so a failed library write rolls back.
     library_toggle: Option<LibraryToggle>,
+    /// The playing song's playlist membership while the Liked check menu is open.
+    playlist_check: Option<PlaylistCheck>,
     /// `(ok, line)`: whether every step of the last Spicetify command worked, and the line to show.
     cli_out: Arc<Mutex<Option<(bool, String)>>>,
 
@@ -862,6 +879,7 @@ impl TonApp {
             vol_drag: None,
             selected: None,
             library_toggle: None,
+            playlist_check: None,
             cli_out: Arc::new(Mutex::new(None)),
             cli_busy: Arc::new(AtomicBool::new(false)),
             cli_apply: Arc::new(AtomicBool::new(false)),
@@ -1635,6 +1653,176 @@ impl TonApp {
         }
     }
 
+    /// Check which editable playlists hold the playing song. Runs once when the player bar's
+    /// menu opens, and again only if the playlist list itself changed while it stays open.
+    fn ensure_playlist_check(&mut self, uri: &str, lists: &[Card]) {
+        let uris: Vec<String> = lists.iter().map(|p| p.uri.clone()).collect();
+        if self.playlist_check.as_ref().is_some_and(|c| c.uri == uri && c.playlists == uris) {
+            return;
+        }
+        let state = if uris.is_empty() {
+            PlaylistCheckState::Ready(HashMap::new())
+        } else if self.conn == Conn::Connected {
+            self.bridge.send(Cmd::PlaylistMembership { uri: uri.to_string(), playlists: uris.clone() });
+            PlaylistCheckState::Loading
+        } else {
+            PlaylistCheckState::Failed
+        };
+        self.playlist_check = Some(PlaylistCheck { uri: uri.to_string(), playlists: uris, state });
+    }
+
+    /// Read one playlist again after an add or remove, after that edit has reached Spotify.
+    fn refresh_playlist_check(&mut self, uri: &str, playlist: &str) {
+        if self.conn != Conn::Connected {
+            return;
+        }
+        self.bridge.send(Cmd::PlaylistMembership { uri: uri.to_string(), playlists: vec![playlist.to_string()] });
+    }
+
+    fn apply_playlist_membership(&mut self, uri: String, playlists: Vec<String>, result: Result<HashMap<String, PlaylistHit>, String>) {
+        let Some(check) = self.playlist_check.as_mut() else {
+            return;
+        };
+        if check.uri != uri {
+            return;
+        }
+        match result {
+            Ok(hits) => match &mut check.state {
+                PlaylistCheckState::Ready(have) => {
+                    for (playlist, mut hit) in hits {
+                        if check.playlists.contains(&playlist) {
+                            hit.pending = false;
+                            have.insert(playlist, hit);
+                        }
+                    }
+                }
+                _ if playlists == check.playlists => {
+                    check.state = PlaylistCheckState::Ready(hits);
+                }
+                _ => {}
+            },
+            Err(e) => {
+                crate::logger::warn(&format!("playlist membership failed ({uri}): {e}"));
+                if playlists == check.playlists {
+                    check.state = PlaylistCheckState::Failed;
+                }
+            }
+        }
+    }
+
+    fn playlist_hit(&self, uri: &str, playlist: &str) -> Option<PlaylistHit> {
+        let check = self.playlist_check.as_ref()?;
+        if check.uri != uri {
+            return None;
+        }
+        let PlaylistCheckState::Ready(hits) = &check.state else {
+            return None;
+        };
+        hits.get(playlist).cloned()
+    }
+
+    /// Add the song to a playlist, or take it out again. Keeps the menu open so several
+    /// playlists can be picked in one go; the row waits for the fresh answer after the edit.
+    fn toggle_playlist_song(&mut self, uri: &str, playlist: &Card, remove: bool) {
+        let Some(hit) = self.playlist_hit(uri, &playlist.uri) else {
+            return;
+        };
+        if hit.pending || hit.error {
+            return;
+        }
+        if remove {
+            if hit.uid.is_empty() {
+                return;
+            }
+            self.edit("removeFrom", json!({"playlist": playlist.uri, "uri": uri, "uid": hit.uid}), format!("Removed from {}", playlist.name), &[&playlist.uri]);
+        } else {
+            self.add_songs(&playlist.uri, &playlist.name, vec![uri.to_string()], true);
+        }
+        if let Some(check) = self.playlist_check.as_mut()
+            && check.uri == uri
+            && let PlaylistCheckState::Ready(hits) = &mut check.state
+            && let Some(entry) = hits.get_mut(&playlist.uri)
+        {
+            entry.present = !remove;
+            entry.uid.clear();
+            entry.error = false;
+            entry.pending = true;
+        }
+        self.refresh_playlist_check(uri, &playlist.uri);
+    }
+
+    /// The menu behind the check in the player bar: add or remove the playing song from the
+    /// person's playlists, start a new playlist, or take it out of Liked Songs.
+    fn playlist_check_menu(&mut self, ui: &mut Ui, uri: &str, name: &str) {
+        ui.set_min_width(230.0);
+        let lists = self.editable_playlists();
+        self.ensure_playlist_check(uri, &lists);
+        if menu_action(ui, Icon::Plus, "New playlist", None, true).clicked() {
+            self.new_playlist = Some((name.to_string(), vec![uri.to_string()]));
+            ui.close();
+            return;
+        }
+        ui.separator();
+        let state = self.playlist_check.as_ref().map(|c| c.state.clone());
+        match state {
+            Some(PlaylistCheckState::Loading) => {
+                let _ = menu_action(ui, Icon::Clock, "Checking playlists…", None, false);
+            }
+            Some(PlaylistCheckState::Failed) | None => {
+                ui.label(egui::RichText::new("Couldn't check your playlists.").color(self.c("subtext")));
+                if menu_action(ui, Icon::Forward, "Try again", None, true).clicked() {
+                    self.playlist_check = None;
+                }
+            }
+            Some(PlaylistCheckState::Ready(hits)) => {
+                if lists.is_empty() {
+                    ui.label(egui::RichText::new("No playlists you can add to").color(self.c("subtext")));
+                }
+                let mut toggled: Option<(Card, bool)> = None;
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for pl in &lists {
+                        let hit = hits.get(&pl.uri);
+                        let present = hit.is_some_and(|h| h.present);
+                        let pending = hit.is_some_and(|h| h.pending);
+                        let error = hit.is_some_and(|h| h.error);
+                        let no_uid = present && hit.is_some_and(|h| h.uid.is_empty());
+                        let status = if pending { Some(Icon::Clock) } else if present { Some(Icon::Check) } else { None };
+                        let enabled = !pending && !error && !no_uid;
+                        // The cover comes from the library card, as one image or a 2x2 collage. It
+                        // loads in the background and keeps a neutral mark until it arrives or
+                        // when there is none.
+                        let cover = MenuCover::load(&mut self.images, &pl.img);
+                        let activation =
+                            menu_picture_action(ui, cover, status, &pl.name, enabled);
+                        let tip = if error {
+                            "Spotify did not answer for this playlist".to_string()
+                        } else if pending {
+                            "Checking this playlist…".to_string()
+                        } else if no_uid {
+                            "Spotify gave no row id to remove this song".to_string()
+                        } else if present {
+                            format!("Remove from {}", pl.name)
+                        } else {
+                            format!("Add to {}", pl.name)
+                        };
+                        if activation.on_hover_text(&tip).clicked() {
+                            toggled = Some((pl.clone(), present));
+                        }
+                    }
+                });
+                if let Some((pl, remove)) = toggled {
+                    self.toggle_playlist_song(uri, &pl, remove);
+                }
+            }
+        }
+        ui.separator();
+        if menu_action(ui, Icon::HeartFilled, "Remove from your Liked Songs", None, true).clicked() {
+            self.edit("libRemove", json!(uri), "Removed from Liked Songs", &[LIKED]);
+            self.playlist_check = None;
+            ui.close();
+        }
+    }
+
     fn play(&mut self, ctx: &str, t: Option<&Track>) {
         let (uri, uid, idx) = t.map(|t| (t.uri.clone(), t.uid.clone(), t.idx)).unwrap_or_default();
         let ctx = if ctx.is_empty() { uri.clone() } else { ctx.to_string() };
@@ -1873,6 +2061,7 @@ impl TonApp {
                         self.library_loaded=false;
                         self.pages.clear();
                         self.recs.clear();
+                        self.playlist_check = None;
                         self.mixes = Default::default();
                         self.engine_ready = false;
                     }
@@ -2026,6 +2215,7 @@ impl TonApp {
                 Evt::Queue(q) => self.queue = q,
                 Evt::Recent(r) => self.recent = r,
                 Evt::AlreadyAdded(p, uris, dups) => self.dup_prompt = Some((p, uris, dups)),
+                Evt::PlaylistMembership { uri, playlists, result } => self.apply_playlist_membership(uri, playlists, result),
                 Evt::UserUi(v) => self.take_script_ui(v),
                 Evt::ScriptRan(r) => {
                     if let Err(e) = &r {
@@ -4231,6 +4421,7 @@ impl TonApp {
             vol_drag: None,
             selected: None,
             library_toggle: None,
+            playlist_check: None,
             cli_out: Arc::new(Mutex::new(None)),
             cli_busy: Arc::new(AtomicBool::new(false)),
             cli_apply: Arc::new(AtomicBool::new(false)),
