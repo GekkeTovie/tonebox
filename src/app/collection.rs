@@ -172,8 +172,8 @@ impl TonApp {
             if !data.owner.is_empty() {
                 meta.push(data.owner.clone());
             }
-            if !data.year.is_empty() {
-                meta.push(data.year.clone());
+            if !data.released.is_empty() {
+                meta.push(data.released.clone());
             }
             if !uri.starts_with("spotify:artist:") {
                 meta.push(format!("{} songs, {}", data.tracks.len(), fmt_total(total)));

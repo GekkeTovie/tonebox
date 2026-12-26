@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 22;
+  const V = 23;
   // Only watch Spotify's own privacy switch when Discord sharing is enabled.
   let privateSession = null, unwatch = null, generation = 0;
   function presenceFields(watch, portrait) {
@@ -44,6 +44,25 @@ window.__tonebox = (() => {
   };
   const artistsOf = (list) => (list || []).map((a) => ({ name: a.name || a.profile?.name || "", uri: a.uri || "" }));
   const typeLabel = { playlist: "Playlist", album: "Album", artist: "Artist", show: "Podcast", folder: "Folder", audiobook: "Audiobook", track: "Song" };
+  // Release dates come as an ISO date (album) or separate fields (artist discography).
+  // Show the day when Spotify has it, otherwise the month and year, otherwise the year.
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const releaseDate = (d) => {
+    if (!d) return "";
+    const iso = typeof d.isoString === "string" ? d.isoString : "";
+    const month = Number(d.month) || Number(iso.slice(5, 7)) || 0;
+    const day = Number(d.day) || Number(iso.slice(8, 10)) || 0;
+    const year = Number(d.year) || Number(iso.slice(0, 4)) || 0;
+    if (!year) return "";
+    const precision = String(d.precision || "").toUpperCase();
+    const hasMonth = month >= 1 && month <= 12;
+    const hasDay = day >= 1 && day <= 31;
+    if (precision === "YEAR" || !hasMonth) return String(year);
+    if (hasDay && (precision === "DAY" || (!precision && iso.length >= 10))) {
+      return `${day} ${MONTHS[month - 1]} ${year}`;
+    }
+    return `${MONTHS[month - 1]} ${year}`;
+  };
 
   const fromPlatformTrack = (t, i) => ({
     uri: t.uri || "",
@@ -348,7 +367,7 @@ window.__tonebox = (() => {
           playable: t.playability?.playable !== false, explicit: t.contentRating?.label === "EXPLICIT",
         };
       });
-      return { name: u.name, sub: ({ ALBUM: "Album", SINGLE: "Single", EP: "EP", COMPILATION: "Compilation" })[u.type] || "Album", owner: (u.artists?.items || []).map((a) => a.profile?.name).join(", "), year: (u.date?.isoString || "").slice(0, 4), img: img0, ctx: uri, tracks };
+      return { name: u.name, sub: ({ ALBUM: "Album", SINGLE: "Single", EP: "EP", COMPILATION: "Compilation" })[u.type] || "Album", owner: (u.artists?.items || []).map((a) => a.profile?.name).join(", "), released: releaseDate(u.date), img: img0, ctx: uri, tracks };
     },
     async artist(uri) {
       const r = await Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.queryArtistOverview, { uri, locale: "", includePrerelease: false });
@@ -368,7 +387,7 @@ window.__tonebox = (() => {
         for (const w of u.discography?.[key]?.items || []) {
           const a = w.releases?.items?.[0] || w;
           if (a?.uri && !rel.find((x) => x.uri === a.uri))
-            rel.push({ type: "album", uri: a.uri, name: a.name || "", sub: ((a.date?.year || "") + " • " + (a.type || "Album")).replace(/^ • /, ""), img: coverSrc(a.coverArt), pinned: false });
+            rel.push({ type: "album", uri: a.uri, name: a.name || "", sub: ((releaseDate(a.date) || a.date?.year || "") + " • " + (a.type || "Album")).replace(/^ • /, ""), img: coverSrc(a.coverArt), pinned: false });
         }
       }
       return {
