@@ -140,6 +140,7 @@ impl TonApp {
         egui::ScrollArea::vertical().id_salt(("page", uri)).auto_shrink([false, false]).show(ui, |ui| {
             let pad = content_pad(ui.available_width());
             let width = ui.available_width();
+            let mut cover_rect = None;
             let header = ui.scope_builder(egui::UiBuilder::new().sense(
                 if uri.starts_with("spotify:playlist:") { Sense::click() } else { Sense::hover() }
             ), |ui| {
@@ -160,6 +161,7 @@ impl TonApp {
             } else {
                 self.cov(&p, img, &data.img, 6.0, uri.starts_with("spotify:artist:"));
             }
+            if uri.starts_with("spotify:playlist:") { cover_rect = Some(img); }
             }
             let tx = if textmode {hrect.left()+pad}else{img.right()+24.0};
             let tw = hrect.right() - tx - pad;
@@ -187,6 +189,11 @@ impl TonApp {
 
             }
             }).response;
+            if own_playlist && data.editable && let Some(img) = cover_rect {
+                if cover_choose_button(ui, uri, img) {
+                    self.change_playlist_image(uri);
+                }
+            }
             if uri.starts_with("spotify:playlist:") {
                 header.context_menu(|ui| self.playlist_header_menu(ui, uri, &data.name, Some(own_playlist)));
             }
@@ -814,6 +821,28 @@ fn collection_save_action(own_playlist: bool, saved: bool) -> Option<bool> {
 }
 
 /// A quiet pill that shows state and takes no clicks (an own playlist's "Saved").
+/// Hover overlay on an editable own playlist cover. Returns true when Choose photo is clicked.
+fn cover_choose_button(ui: &mut Ui, uri: &str, img: Rect) -> bool {
+    if !ui.rect_contains_pointer(img) { return false; }
+    let p = ui.painter().clone();
+    p.rect_filled(img, 6.0, Color32::from_black_alpha(150));
+    let galley = p.layout_no_wrap("Choose photo".into(), bold(13.0), Color32::WHITE);
+    let icon = 16.0;
+    let gap = 8.0;
+    let content_w = icon + gap + galley.size().x;
+    let btn_size = vec2((content_w + 28.0).min(img.width() - 16.0), 38.0);
+    let btn = Rect::from_center_size(img.center(), btn_size);
+    let resp = ui.interact(btn, ui.scope_id().with(("playlist-cover-choose", uri)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if resp.hovered() { Color32::from_white_alpha(58) } else { Color32::from_white_alpha(36) };
+    p.rect_filled(btn, 19.0, fill);
+    p.rect_stroke(btn, 19.0, Stroke::new(1.0, Color32::from_white_alpha(135)), egui::StrokeKind::Inside);
+    let left = btn.center().x - content_w / 2.0;
+    icons::paint(&p, Rect::from_min_size(pos2(left, btn.center().y - icon / 2.0), Vec2::splat(icon)), Icon::Image, Color32::WHITE);
+    p.galley(pos2(left + icon + gap, btn.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
+    resp.clicked()
+}
+
 fn status_pill(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, outline: Option<Color32>) -> egui::Response {
     let galley = ui.painter().layout_no_wrap(label.to_string(), bold(14.0), fg);
     let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 32.0, 36.0), Sense::hover());
@@ -841,22 +870,24 @@ mod tests {
         let uri = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
         let one = Track { uri: "spotify:track:one".into(), name: "One".into(), ..Default::default() };
         let two = Track { uri: "spotify:track:two".into(), name: "Two".into(), ..Default::default() };
+        let three = Track { uri: "spotify:track:three".into(), name: "Three".into(), ..Default::default() };
         app.pages.insert(uri.into(), PageData::Ready(Collection {
             ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
-            img: "https://old.example/cover.jpg".into(), total: 1,
+            img: "https://old.example/cover.jpg".into(), own: true, editable: true,
             tracks: vec![one.clone()], ..Default::default()
         }));
         app.go_now(Route::Open(uri.into()));
         app.go_now(Route::Open(uri.into()));
         let cmds = cmd_rx.try_iter().collect::<Vec<_>>();
         assert_eq!(cmds.len(), 2);
-        assert!(cmds.iter().all(|c| matches!(c, Cmd::PlaylistRefresh { uri: u, known_count: 1, known_truncated: false } if u == uri)));
+        assert!(cmds.iter().all(|c| matches!(c, Cmd::PlaylistRefresh(u) if u == uri)));
         assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.tracks.len() == 1));
         let new_img = "https://new.example/cover.jpg";
         app.images.fixture_loading(new_img);
         evt_tx.send(Evt::PlaylistRefresh(uri.into(), Ok(Collection {
             ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
-            img: new_img.into(), total: 1, tracks_refreshed: false, ..Default::default()
+            img: new_img.into(), own: true, editable: true,
+            tracks: vec![one.clone()], ..Default::default()
         }))).unwrap();
         app.pump(&ctx);
         // Keep the old cover visible until the replacement image is ready.
@@ -870,16 +901,40 @@ mod tests {
             }
             _ => panic!("page must stay open while its metadata refreshes"),
         }
-        // A track added elsewhere is merged without hiding the page or reloading everything.
+        // A same-count replacement (one song swapped on the phone) still refreshes in place.
         evt_tx.send(Evt::PlaylistRefresh(uri.into(), Ok(Collection {
             ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
-            img: new_img.into(), total: 2, tracks_refreshed: true,
-            tracks: vec![one, two], ..Default::default()
+            img: new_img.into(), own: true, editable: true,
+            tracks: vec![one.clone(), three.clone()], ..Default::default()
         }))).unwrap();
         app.pump(&ctx);
         match app.pages.get(uri) {
             Some(PageData::Ready(c)) => {
                 assert_eq!(c.tracks.len(), 2);
+                assert_eq!(c.tracks[1].name, "Three");
+                assert_eq!(c.img, new_img);
+            }
+            _ => panic!("page must stay open while its tracks refresh"),
+        }
+        // An unchanged track list keeps the current rows instead of replacing them.
+        evt_tx.send(Evt::PlaylistRefresh(uri.into(), Ok(Collection {
+            ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
+            img: new_img.into(), own: true, editable: true,
+            tracks: vec![one.clone(), Track { uri: "spotify:track:three".into(), name: "Three (fresh metadata)".into(), ..Default::default() }],
+            ..Default::default()
+        }))).unwrap();
+        app.pump(&ctx);
+        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.tracks.len() == 2 && c.tracks[1].name == "Three"));
+        // A track added elsewhere is merged without hiding the page or reloading everything.
+        evt_tx.send(Evt::PlaylistRefresh(uri.into(), Ok(Collection {
+            ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
+            img: new_img.into(), own: true, editable: true,
+            tracks: vec![one, two, three], ..Default::default()
+        }))).unwrap();
+        app.pump(&ctx);
+        match app.pages.get(uri) {
+            Some(PageData::Ready(c)) => {
+                assert_eq!(c.tracks.len(), 3);
                 assert_eq!(c.tracks[1].name, "Two");
                 assert_eq!(c.img, new_img);
             }
@@ -889,7 +944,7 @@ mod tests {
         // A stale or failed refresh must not replace the open page.
         app.apply_playlist_refresh(uri, Ok(Collection { source_account: "B".into(), img: "https://wrong.example/cover.jpg".into(), ..Default::default() }));
         app.apply_playlist_refresh(uri, Err("offline".into()));
-        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.img == new_img && c.tracks.len() == 2));
+        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.img == new_img && c.tracks.len() == 3));
     }
 
     #[test]
@@ -1112,6 +1167,7 @@ mod tests {
                 assert!(visible(&menu,s), "entry={secondary}, missing {s}: {menu:?}");
             }
             assert_eq!(visible(&menu,"Rename"),own); assert_eq!(visible(&menu,"Delete"),own);
+            assert_eq!(visible(&menu,"Change image"),own);
             let pin = pos(&menu, "Pin in Your Library");
             frame(&mut app, vec![Event::PointerMoved(pin)]);
             for pressed in [true,false] { frame(&mut app, vec![Event::PointerButton{pos:pin,button:PointerButton::Primary,pressed,modifiers:Default::default()}]); }
@@ -1127,6 +1183,48 @@ mod tests {
             assert!(!closed.iter().any(|c| matches!(c,egui::OutputCommand::OpenUrl(_))));
             assert!(!rx.try_iter().any(|c| matches!(c,Cmd::Edit{..}|Cmd::Control(..)|Cmd::Play{..})),
                 "pin and external link must not edit a Spotify account or start playback");
+        }
+    }
+
+    #[test]
+    fn own_playlist_cover_shows_and_clicks_choose_photo_on_hover_only() {
+        use egui::{Event, Pos2, RawInput};
+        const PLAYLIST: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        const ALBUM: &str = "spotify:album:aaaaaaaaaaaaaaaaaaaaaa";
+        for (uri, own, editable) in [(PLAYLIST, false, false), (PLAYLIST, true, false), (PLAYLIST, true, true), (ALBUM, false, false)] {
+            let ctx = egui::Context::default();
+            let mut app = TonApp::test_app(&ctx);
+            let kind = if uri == PLAYLIST { "playlist" } else { "album" };
+            app.library.push(Card { uri: uri.into(), kind: kind.into(), name: "Synthetic header".into(), own, ..Default::default() });
+            app.pages.insert(uri.into(), PageData::Ready(Collection {
+                ctx: uri.into(), name: "Synthetic header".into(), own, editable, ..Default::default()
+            }));
+            let mut now = 0.;
+            let mut frame = |events: Vec<Event>, app: &mut TonApp| -> Vec<String> {
+                now += 0.1;
+                let out = ctx.run_ui(RawInput {
+                    time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))),
+                    events, ..Default::default()
+                }, |ui| app.collection_page(ui, uri));
+                let mut labels = Vec::new();
+                for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+                labels.into_iter().map(|(t, _)| t).collect()
+            };
+            frame(vec![], &mut app);
+            frame(vec![], &mut app);
+            let pos = Pos2::new(140.0, 140.0);
+            for _ in 0..3 { frame(vec![Event::PointerMoved(pos)], &mut app); }
+            let labels = frame(vec![], &mut app);
+            let expected = own && editable && uri == PLAYLIST;
+            let shown = labels.iter().any(|l| l == "Choose photo");
+            assert_eq!(shown, expected, "{uri} own={own} editable={editable}: {labels:?}");
+            if expected {
+                let press = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+                let release = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+                frame(vec![press], &mut app);
+                frame(vec![release], &mut app);
+                assert!(app.notice.as_ref().is_some_and(|(m, _)| m.contains(uri)), "clicking Choose photo must start the image flow");
+            }
         }
     }
 
