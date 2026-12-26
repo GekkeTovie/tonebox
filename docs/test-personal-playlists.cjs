@@ -18,6 +18,16 @@ test('real ownership and personalized flags, not localized display names or impe
   const r=await api.library();assert.deepEqual([...r.spotify],[uri(1),uri(4)]);
   assert.deepEqual([...r.personalized],[uri(2)]);assert.equal(r.cards.length,4);assert.equal(r.account,'a');assert.equal(r.next,null);
 });
+test('sidebar playlist editability prefers the metadata permission and falls back to add permission',async()=>{
+  const items=[
+    row(1,'meta yes add no',{isOwnedBySelf:true,canEditMetadata:true,canAddTo:false}),
+    row(2,'meta no add yes',{isOwnedBySelf:true,canEditMetadata:false,canAddTo:true}),
+    row(3,'fallback add no',{isOwnedBySelf:true,canAddTo:false}),
+    row(4,'fallback add yes',{isOwnedBySelf:true,canAddTo:true}),
+  ];
+  const api=fixture({username:'a',LibraryAPI:{getContents:async()=>({items})}});
+  const r=await api.library();assert.deepEqual([...r.cards.map(c=>c.editable)],[true,false,false,true]);
+});
 test('existing library command only fetches the next page on demand and preserves provider cursor semantics',async()=>{
   const calls=[];const api=fixture({username:'a',LibraryAPI:{getContents:async({offset})=>{
     calls.push(offset);return offset===0?{totalLength:3,items:[row(1,'first'),row(2,'next')]}:{totalLength:3,items:[row(3,'last',{owner:{username:'spotify'}})]};}}});

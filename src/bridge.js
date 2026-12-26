@@ -315,7 +315,7 @@ window.__tonebox = (() => {
           type: x.type, uri: x.uri, name: x.name || "",
           sub: (typeLabel[x.type] || x.type) + (owner.displayName || owner.name ? " • " + (owner.displayName || owner.name) : x.artists?.[0]?.name ? " • " + x.artists[0].name : x.publisher?.name ? " • " + x.publisher.name : ""),
           img: firstImg(x.images), pinned: !!x.pinned, edit: !!x.canAddTo, own: !!x.isOwnedBySelf,
-          editable: x.type === "playlist" && !!x.isOwnedBySelf && x.canAddTo !== false,
+          editable: x.type === "playlist" && !!x.isOwnedBySelf && (typeof x.canEditMetadata === "boolean" ? x.canEditMetadata : x.canAddTo !== false),
           custom_img: x.type === "playlist" && !!x.isOwnedBySelf && hasCustomImage(x.images),
         });
         if (!who || x.type !== "playlist" || !validPlaylist(x.uri)) continue;
