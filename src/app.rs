@@ -1882,7 +1882,10 @@ impl TonApp {
                 Evt::Info(i) => {
                     let previous=self.info.as_ref().map(|p|p.account.as_str()).unwrap_or("");
                     let known=!previous.is_empty();
-                    let changed=self.mixes.identify(&i.account);
+                    // The first live identity that matches the cached one is not an account switch:
+                    // keep a startup `--open`/`--page` route and its loading page.
+                    let changed=previous!=i.account;
+                    self.mixes.identify(&i.account);
                     if changed {
                         // Never carry links, old track results or previous-account pages across logins.
                         if known {self.pages.clear();} else {self.pages.retain(|_,p|matches!(p,PageData::Loading));}
@@ -4355,6 +4358,31 @@ mod tests {
             file_path: path.map(PathBuf::from),
             error: error.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn first_live_identity_matching_the_cache_keeps_the_startup_route() {
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        let (evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge.rx = evt_rx;
+        let (_cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        app.bridge.tx = _cmd_tx;
+        let uri = "spotify:playlist:0000000000000000000001";
+        app.info = Some(Info { account: "listener".into(), ..Default::default() });
+        app.route = Route::Open(uri.into());
+        app.pages.insert(uri.into(), PageData::Loading);
+        evt_tx.send(Evt::Info(Info { account: "listener".into(), ..Default::default() })).unwrap();
+        app.pump(&ctx);
+        assert_eq!(app.mixes.account, "listener");
+        assert_eq!(app.route, Route::Open(uri.into()));
+        assert!(matches!(app.pages.get(uri), Some(PageData::Loading)));
+        // A real account switch still leaves the old page and goes Home.
+        evt_tx.send(Evt::Info(Info { account: "other".into(), ..Default::default() })).unwrap();
+        app.pump(&ctx);
+        assert_eq!(app.route, Route::Home);
+        assert!(app.pages.is_empty());
+        let _ = cmd_rx;
     }
 
     #[test]
