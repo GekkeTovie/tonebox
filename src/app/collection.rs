@@ -830,7 +830,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opening_a_playlist_resyncs_metadata_without_reloading_tracks() {
+    fn opening_a_playlist_resyncs_and_refreshes_changed_tracks_in_place() {
         use crate::bridge::{Bridge, Cmd, Collection, Evt};
         let ctx = egui::Context::default();
         let mut app = TonApp::test_app(&ctx);
@@ -839,23 +839,24 @@ mod tests {
         let (evt_tx, evt_rx) = std::sync::mpsc::channel();
         app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
         let uri = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        let one = Track { uri: "spotify:track:one".into(), name: "One".into(), ..Default::default() };
+        let two = Track { uri: "spotify:track:two".into(), name: "Two".into(), ..Default::default() };
         app.pages.insert(uri.into(), PageData::Ready(Collection {
             ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
-            img: "https://old.example/cover.jpg".into(),
-            tracks: vec![Track { uri: "spotify:track:one".into(), name: "One".into(), ..Default::default() }],
-            ..Default::default()
+            img: "https://old.example/cover.jpg".into(), total: 1,
+            tracks: vec![one.clone()], ..Default::default()
         }));
         app.go_now(Route::Open(uri.into()));
         app.go_now(Route::Open(uri.into()));
         let cmds = cmd_rx.try_iter().collect::<Vec<_>>();
         assert_eq!(cmds.len(), 2);
-        assert!(cmds.iter().all(|c| matches!(c, Cmd::PlaylistMeta(u) if u == uri)));
+        assert!(cmds.iter().all(|c| matches!(c, Cmd::PlaylistRefresh { uri: u, known_count: 1, known_truncated: false } if u == uri)));
         assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.tracks.len() == 1));
         let new_img = "https://new.example/cover.jpg";
         app.images.fixture_loading(new_img);
-        evt_tx.send(Evt::PlaylistMeta(uri.into(), Ok(Collection {
+        evt_tx.send(Evt::PlaylistRefresh(uri.into(), Ok(Collection {
             ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
-            img: new_img.into(), ..Default::default()
+            img: new_img.into(), total: 1, tracks_refreshed: false, ..Default::default()
         }))).unwrap();
         app.pump(&ctx);
         // Keep the old cover visible until the replacement image is ready.
@@ -869,11 +870,26 @@ mod tests {
             }
             _ => panic!("page must stay open while its metadata refreshes"),
         }
-        assert!(!cmd_rx.try_iter().any(|c| matches!(c, Cmd::Open(_) | Cmd::Recommendations { .. })));
+        // A track added elsewhere is merged without hiding the page or reloading everything.
+        evt_tx.send(Evt::PlaylistRefresh(uri.into(), Ok(Collection {
+            ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
+            img: new_img.into(), total: 2, tracks_refreshed: true,
+            tracks: vec![one, two], ..Default::default()
+        }))).unwrap();
+        app.pump(&ctx);
+        match app.pages.get(uri) {
+            Some(PageData::Ready(c)) => {
+                assert_eq!(c.tracks.len(), 2);
+                assert_eq!(c.tracks[1].name, "Two");
+                assert_eq!(c.img, new_img);
+            }
+            _ => panic!("page must stay open while its tracks refresh"),
+        }
+        assert!(!cmd_rx.try_iter().any(|c| matches!(c, Cmd::Open(_))));
         // A stale or failed refresh must not replace the open page.
-        app.apply_playlist_meta(uri, Ok(Collection { source_account: "B".into(), img: "https://wrong.example/cover.jpg".into(), ..Default::default() }));
-        app.apply_playlist_meta(uri, Err("offline".into()));
-        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.img == "https://new.example/cover.jpg" && c.tracks.len() == 1));
+        app.apply_playlist_refresh(uri, Ok(Collection { source_account: "B".into(), img: "https://wrong.example/cover.jpg".into(), ..Default::default() }));
+        app.apply_playlist_refresh(uri, Err("offline".into()));
+        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.img == new_img && c.tracks.len() == 2));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 // It only reads Spotify's own state and calls Spotify's own player functions,
 // so Spotify's engine keeps doing the streaming, the ads and the rules.
 window.__tonebox = (() => {
-  const V = 24;
+  const V = 25;
   // Only watch Spotify's own privacy switch when Discord sharing is enabled.
   let privateSession = null, unwatch = null, generation = 0;
   function presenceFields(watch, portrait) {
@@ -170,9 +170,22 @@ window.__tonebox = (() => {
     try { await p.resync(uri); return null; }
     catch (e) { return e; }
   };
-  const playlistHeader = (m, uri, who) => {
+  const playlistHeader = (m, uri, who, total = m.totalLength) => {
     const own = !!(m.isOwnedBySelf || (m.owner?.username && who && m.owner.username === who));
-    return {name:m.name||"",sub:"Playlist",desc:m.description||"",owner:m.owner?.displayName||m.owner?.name||"",img:firstImg(m.images),ctx:uri,source_account:who,own};
+    return {name:m.name||"",sub:"Playlist",desc:m.description||"",owner:m.owner?.displayName||m.owner?.name||"",img:firstImg(m.images),ctx:uri,source_account:who,own,total:Number(total)||0};
+  };
+  const readPlaylistItems = async (uri, limit, who, m, status = "", retry = 0) => {
+    let c = {};
+    if ((!status || status === "failed") && who === account()) {
+      try {
+        c = await Spicetify.Platform.PlaylistAPI.getContents(uri, {limit}) || {};
+        status = !Array.isArray(c.items) ? "failed" :
+          !c.items.length && (c.totalLength > 0 || m.totalLength > 0) ? "unavailable" : "";
+      } catch (e) { status = failure(e); retry = status === "limited" ? retrySeconds(e) : 0; }
+    }
+    const tracks = status ? [] : c.items.slice(0,limit).flatMap((t,i) => t?.uri ? [fromPlatformTrack(t,i)] : []);
+    if (!status && c.items.length && !tracks.length) status = "unavailable";
+    return {c, tracks, status, retry};
   };
   const api = {
     v: V,
@@ -332,7 +345,7 @@ window.__tonebox = (() => {
     async playlist(uri, limit = 1000, refresh = false) {
       const who = account();
       const alreadyLimited = remaining(who);
-      let m = {}, c = {}, retry = alreadyLimited, status = retry ? "limited" : "";
+      let m = {}, retry = alreadyLimited, status = retry ? "limited" : "";
       if (!status && refresh) {
         const e = await resyncPlaylist(uri);
         if (e && failure(e) === "limited") { status = "limited"; retry = retrySeconds(e); }
@@ -343,21 +356,19 @@ window.__tonebox = (() => {
         status = failure(e); retry = status === "limited" ? retrySeconds(e) : 0;
       }
       // Use only the client's existing authorized collection command; no alternate endpoints.
-      if ((!status || status === "failed") && who === account()) {
-        try {
-          c = await Spicetify.Platform.PlaylistAPI.getContents(uri, {limit}) || {};
-          status = !Array.isArray(c.items) ? "failed" :
-            !c.items.length && (c.totalLength > 0 || m.totalLength > 0) ? "unavailable" : "";
-        } catch (e) { status = failure(e); retry = status === "limited" ? retrySeconds(e) : 0; }
-      }
+      const items = await readPlaylistItems(uri, limit, who, m, status, retry);
+      const {c, tracks} = items;
+      status = items.status; retry = items.retry;
       if (who !== account()) throw Error("Spotify account changed; reopen the playlist.");
       if (retry && !alreadyLimited) block(who,retry);
-      const tracks=status ? [] : c.items.slice(0,limit).flatMap((t,i) => t?.uri ? [fromPlatformTrack(t,i)] : []);
-      if (!status && c.items.length && !tracks.length) status="unavailable";
-      return {...playlistHeader(m, uri, who),partial:!status && (tracks.length < Math.min(limit,c.items.length) || c.items.length < Math.min(limit,c.totalLength || m.totalLength || 0)),truncated:!status && (c.items.length > limit || c.totalLength > limit || m.totalLength > limit),tracks,items_status:status,retry_seconds:retry};
+      return {...playlistHeader(m, uri, who, m.totalLength ?? c.totalLength),
+        partial:!status && (tracks.length < Math.min(limit,c.items.length) || c.items.length < Math.min(limit,c.totalLength || m.totalLength || 0)),
+        truncated:!status && (c.items.length > limit || c.totalLength > limit || m.totalLength > limit),
+        tracks,items_status:status,retry_seconds:retry,tracks_refreshed:!status};
     },
-    // Refresh the header of a playlist that is already open, without reading its tracks.
-    async playlistMeta(uri) {
+    // Refresh a playlist that is already open. Resync first, skip track reads when the count is
+    // unchanged, and return tracks only when the list was actually read.
+    async playlistRefresh(uri, knownCount = -1, knownTruncated = false) {
       if (!validPlaylist(uri)) throw new Error("that is not a playlist");
       const who = account();
       const wait = remaining(who);
@@ -380,8 +391,19 @@ window.__tonebox = (() => {
         }
         throw new Error(status === "unavailable" ? "Spotify could not read this playlist" : "Spotify could not refresh this playlist");
       }
+      const reported = Number(m.totalLength);
+      const sameCount = Number.isFinite(reported) && knownCount >= 0 && !knownTruncated && reported === knownCount;
+      const header = playlistHeader(m, uri, who, reported);
+      if (sameCount) return {...header, tracks_refreshed:false};
+      const limit = 1000;
+      const items = await readPlaylistItems(uri, limit, who, m, "", 0);
       if (who !== account()) throw new Error("Spotify account changed; reopen the playlist.");
-      return playlistHeader(m, uri, who);
+      if (items.retry) block(who, items.retry);
+      const {c, tracks, status, retry} = items;
+      return {...header, total:Number.isFinite(reported) ? reported : (Number(c.totalLength) || 0),
+        partial:!status && (tracks.length < Math.min(limit,c.items.length) || c.items.length < Math.min(limit,c.totalLength || m.totalLength || 0)),
+        truncated:!status && (c.items.length > limit || c.totalLength > limit || m.totalLength > limit),
+        tracks,items_status:status,retry_seconds:retry,tracks_refreshed:!status};
     },
     async album(uri) {
       const r = await Spicetify.GraphQL.Request(Spicetify.GraphQL.Definitions.getAlbum, { uri, locale: "", offset: 0, limit: 300 });

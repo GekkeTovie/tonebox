@@ -168,26 +168,32 @@ test("opening a playlist asks Spotify to resync before reading fresh metadata",a
  const r=await fixture(p).playlist(uri(1),1000,true);
  assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(r.name,"Fresh title");assert.equal(r.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");assert.equal(r.desc,"Fresh desc");assert.equal(r.own,true);
 });
-test("playlist metadata refresh uses resync without reading tracks",async()=>{
+test("playlist refresh skips tracks when the count is unchanged and reads them when it changed",async()=>{
  let contents=0;const order=[];const p={username:"a",PlaylistAPI:{
    resync:async u=>{order.push("resync:"+u);},
-   getMetadata:async()=>{order.push("meta");return{name:"Fresh title",description:"Fresh desc",images:[{url:"spotify:image:0102030405060708090a0b0c0d0e0f1011121314",label:"standard"}],owner:{displayName:"Jason",username:"a"}};},
-   getContents:async()=>{contents++;return{items:[]};},
+   getMetadata:async()=>{order.push("meta");return{name:"Fresh title",description:"Fresh desc",totalLength:3,images:[{url:"spotify:image:0102030405060708090a0b0c0d0e0f1011121314",label:"standard"}],owner:{displayName:"Jason",username:"a"}};},
+   getContents:async()=>{contents++;order.push("contents");return{items:[{uri:"spotify:track:one",name:"One"},{uri:"spotify:track:two",name:"Two"},{uri:"spotify:track:three",name:"Three"}],totalLength:3};},
  }};
- const r=await fixture(p).playlistMeta(uri(1));
- assert.deepEqual(order,["resync:"+uri(1),"meta"]);assert.equal(contents,0);assert.equal(r.name,"Fresh title");assert.equal(r.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");assert.equal(r.own,true);
+ const api=fixture(p);
+ const same=await api.playlistRefresh(uri(1),3,false);
+ assert.deepEqual(order,["resync:"+uri(1),"meta"]);assert.equal(contents,0);assert.equal(same.tracks_refreshed,false);assert.equal(same.total,3);assert.equal(same.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");
+ order.length=0;
+ const changed=await api.playlistRefresh(uri(1),2,false);
+ assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(contents,1);assert.equal(changed.tracks_refreshed,true);assert.equal(changed.tracks.length,3);assert.equal(changed.tracks[2].name,"Three");assert.equal(changed.total,3);
+ assert.equal((await api.playlistRefresh(uri(1),3,true)).tracks_refreshed,true);assert.equal(contents,2);
 });
-test("playlist metadata refresh falls back on ordinary resync errors and respects rate limits",async()=>{
+test("playlist refresh falls back on ordinary resync errors and respects rate limits",async()=>{
  let metas=0;const fallback=fixture({username:"a",PlaylistAPI:{
    resync:async()=>{throw{status:500};},
    getMetadata:async()=>{metas++;return{name:"Still readable",images:[]};},
+   getContents:async()=>({items:[]}),
  }});
- const r=await fallback.playlistMeta(uri(1));assert.equal(r.name,"Still readable");assert.equal(metas,1);
+ const r=await fallback.playlistRefresh(uri(1));assert.equal(r.name,"Still readable");assert.equal(metas,1);
  let resyncs=0;const limited=fixture({username:"b",PlaylistAPI:{
    resync:async()=>{resyncs++;throw{status:429,headers:{"retry-after":"180"}};},
    getMetadata:async()=>{metas++;return{name:"Must not be read"};},
  }});
- await assert.rejects(limited.playlistMeta(uri(1)),/wait 180 seconds before refreshing/);
- await assert.rejects(limited.playlistMeta(uri(1)),/wait 180 seconds before refreshing/);
+ await assert.rejects(limited.playlistRefresh(uri(1)),/wait 180 seconds before refreshing/);
+ await assert.rejects(limited.playlistRefresh(uri(1)),/wait 180 seconds before refreshing/);
  assert.equal(resyncs,1);assert.equal(metas,1);
 });

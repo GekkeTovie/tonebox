@@ -1450,9 +1450,11 @@ impl TonApp {
         if let Route::Open(uri) = &r {
             match self.pages.get(uri) {
                 Some(PageData::Loading) => {}
-                Some(PageData::Ready(_)) if uri.starts_with("spotify:playlist:") => {
-                    // Keep the open page visible while its header metadata is resynced.
-                    self.bridge.send(Cmd::PlaylistMeta(uri.clone()));
+                Some(PageData::Ready(c)) if uri.starts_with("spotify:playlist:") => {
+                    // Keep the open page visible while metadata and any changed tracks are resynced.
+                    let known_count = if c.items_status.is_empty() { c.tracks.len() as i64 } else { -1 };
+                    let known_truncated = c.truncated;
+                    self.bridge.send(Cmd::PlaylistRefresh { uri: uri.clone(), known_count, known_truncated });
                 }
                 Some(PageData::Ready(_)) => {
                     if self.mixes.revisit_due(uri) {
@@ -1471,8 +1473,8 @@ impl TonApp {
         }
     }
 
-    /// Merge freshly resynced playlist metadata into an open page without reloading its tracks.
-    fn apply_playlist_meta(&mut self, uri: &str, r: Result<Collection, String>) {
+    /// Merge freshly resynced playlist metadata and changed tracks into an open page.
+    fn apply_playlist_refresh(&mut self, uri: &str, r: Result<Collection, String>) {
         match r {
             Ok(meta) => {
                 if meta.source_account.is_empty() || meta.source_account != self.mixes.account {
@@ -1482,24 +1484,38 @@ impl TonApp {
                 let mut title = None;
                 let mut pending_img = None;
                 let mut clear_pending = false;
+                let mut tracks_changed = false;
                 if let Some(PageData::Ready(c)) = self.pages.get_mut(uri) {
                     let mut changed = false;
                     if c.img != meta.img {
                         if img_ready {
-                            c.img = meta.img;
+                            c.img = meta.img.clone();
                             changed = true;
                             clear_pending = true;
                         } else {
-                            pending_img = Some(meta.img);
+                            pending_img = Some(meta.img.clone());
                         }
                     } else {
                         clear_pending = true;
                     }
-                    if c.name != meta.name && !meta.name.is_empty() { c.name = meta.name; changed = true; }
-                    if c.sub != meta.sub && !meta.sub.is_empty() { c.sub = meta.sub; changed = true; }
-                    if c.desc != meta.desc { c.desc = meta.desc; changed = true; }
-                    if c.owner != meta.owner { c.owner = meta.owner; changed = true; }
+                    if c.name != meta.name && !meta.name.is_empty() { c.name = meta.name.clone(); changed = true; }
+                    if c.sub != meta.sub && !meta.sub.is_empty() { c.sub = meta.sub.clone(); changed = true; }
+                    if c.desc != meta.desc { c.desc = meta.desc.clone(); changed = true; }
+                    if c.owner != meta.owner { c.owner = meta.owner.clone(); changed = true; }
                     if c.own != meta.own { c.own = meta.own; changed = true; }
+                    if c.total != meta.total { c.total = meta.total; changed = true; }
+                    if meta.tracks_refreshed && meta.items_status.is_empty() {
+                        let old = crate::recommend::playlist_fingerprint(&c.tracks);
+                        let new = crate::recommend::playlist_fingerprint(&meta.tracks);
+                        if old != new || c.truncated != meta.truncated || c.partial != meta.partial || !c.items_status.is_empty() {
+                            c.tracks = meta.tracks.clone();
+                            c.truncated = meta.truncated;
+                            c.partial = meta.partial;
+                            c.items_status.clear();
+                            tracks_changed = true;
+                            changed = true;
+                        }
+                    }
                     if changed { title = Some(c.name.clone()); }
                 }
                 if let Some(img) = pending_img {
@@ -1509,6 +1525,9 @@ impl TonApp {
                 }
                 if let Some(name) = title {
                     self.playlist_metadata_update(uri, &name);
+                }
+                if tracks_changed {
+                    self.request_recommendations(uri);
                 }
             }
             Err(e) => crate::logger::warn(&format!("playlist refresh failed ({uri}): {e}")),
@@ -1915,7 +1934,7 @@ impl TonApp {
                 g.see(&c.name);
                 for t in &c.tracks {track(g,t);}
             }
-            Evt::PlaylistMeta(_, Ok(c)) => {
+            Evt::PlaylistRefresh(_, Ok(c)) => {
                 g.see(&c.name);
                 g.see(&c.desc);
                 g.see(&c.owner);
@@ -2109,7 +2128,7 @@ impl TonApp {
                         self.mixes.weekly.accept(ticket, &account, &uri, r, Instant::now());
                     }
                 }
-                Evt::PlaylistMeta(uri, r) => self.apply_playlist_meta(&uri, r),
+                Evt::PlaylistRefresh(uri, r) => self.apply_playlist_refresh(&uri, r),
                 Evt::Page(uri, r) => {
                     if let Err(e) = &r {
                         crate::logger::error(&format!("page load failed ({uri}): {e}"));

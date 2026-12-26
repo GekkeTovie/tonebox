@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 24;
+pub const HELPER_VERSION: u32 = 25;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -177,6 +177,12 @@ pub struct Collection {
     pub truncated: bool,
     #[serde(default)]
     pub partial: bool,
+    /// Number of songs Spotify reports for this playlist.
+    #[serde(default)]
+    pub total: u32,
+    /// The refresh response actually read the track list.
+    #[serde(default)]
+    pub tracks_refreshed: bool,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -228,8 +234,8 @@ pub enum Cmd {
     MixHistory { account: String, ticket: u64 },
     Weekly { account: String, uri: String, ticket: u64 },
     Open(String),
-    /// Refresh a playlist page's header after PlaylistAPI.resync, without reading its tracks.
-    PlaylistMeta(String),
+    /// Resync an open playlist and refresh its metadata, reading tracks only when needed.
+    PlaylistRefresh { uri: String, known_count: i64, known_truncated: bool },
     Search(String),
     /// Read suggested songs for a playlist from Spotify's playlist service.
     Recommendations { uri: String, samples: Vec<String>, artists: Vec<String> },
@@ -331,7 +337,7 @@ pub enum Evt {
     /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
     LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
-    PlaylistMeta(String, Result<Collection, String>),
+    PlaylistRefresh(String, Result<Collection, String>),
     Weekly(String, String, u64, Result<Collection, String>),
     Search(String, Result<SearchResult, String>),
     /// Suggested songs for a playlist: the raw candidates from the engine, to be ranked by
@@ -726,10 +732,11 @@ impl Worker {
                 let r = self.call(&call).and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Page(uri, r));
             }
-            Cmd::PlaylistMeta(uri) => {
-                let r = self.call(&format!("playlistMeta({})", js_str(&uri)))
+            Cmd::PlaylistRefresh { uri, known_count, known_truncated } => {
+                let call = format!("playlistRefresh({}, {}, {})", js_str(&uri), known_count, if known_truncated { "true" } else { "false" });
+                let r = self.call(&call)
                     .and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
-                self.emit(Evt::PlaylistMeta(uri, r));
+                self.emit(Evt::PlaylistRefresh(uri, r));
             }
             Cmd::Search(q) => {
                 let r = self.call(&format!("search({})", js_str(&q))).and_then(|v| serde_json::from_value::<SearchResult>(v).map_err(|e| e.to_string()));
