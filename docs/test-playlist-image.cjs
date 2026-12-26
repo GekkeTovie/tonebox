@@ -115,6 +115,59 @@ test('removing an own playlist photo clears the picture through updateDetails',a
     ['update',uri,{imageUploadToken:null}],
   ]);
 });
+test('editing playlist details updates only changed fields through updateDetails',async()=>{
+  const calls=[];
+  const api=fixture({PlaylistAPI:{
+    getMetadata:async u=>{calls.push(['meta',u]);return {isOwnedBySelf:true,canEditMetadata:true};},
+    updateDetails:async(u,details)=>{calls.push(['update',u,details]);},
+  }});
+  assert.equal(await api.cmd('editPlaylistDetails',{uri,name:'  New name  ',description:'  New description  '}),'updated');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+    ['meta',uri],
+    ['update',uri,{name:'New name',description:'New description'}],
+  ]);
+});
+test('changing playlist visibility uses RootlistAPI.setPublishedState only when requested',async()=>{
+  const calls=[];
+  const api=fixture({
+    PlaylistAPI:{
+      getMetadata:async u=>{calls.push(['meta',u]);return {isOwnedBySelf:true};},
+      updateDetails:async(u,details)=>{calls.push(['update',u,details]);},
+    },
+    RootlistAPI:{setPublishedState:async(u,state)=>{calls.push(['publish',u,state]);}},
+  });
+  assert.equal(await api.cmd('editPlaylistDetails',{uri,published:false}),'updated');
+  assert.equal(await api.cmd('editPlaylistDetails',{uri,name:'Fresh',published:true}),'updated');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+    ['meta',uri],
+    ['publish',uri,false],
+    ['meta',uri],
+    ['update',uri,{name:'Fresh'}],
+    ['publish',uri,true],
+  ]);
+});
+test('playlist details checks ownership, empty names, visibility API and Spotify refusals',async()=>{
+  for (const meta of [
+    {isOwnedBySelf:false,owner:{username:'someone-else'}},
+    {isOwnedBySelf:true,canEditMetadata:false},
+  ]) {
+    let changed=0;
+    const api=fixture({PlaylistAPI:{getMetadata:async()=>meta,updateDetails:async()=>{changed++;}},RootlistAPI:{setPublishedState:async()=>{changed++;}}});
+    await assert.rejects(api.cmd('editPlaylistDetails',{uri,name:'Nope',published:false}),/you can only change the details of a playlist you own/);
+    assert.equal(changed,0);
+  }
+  let changed=0;
+  const empty=fixture({PlaylistAPI:{getMetadata:async()=>({isOwnedBySelf:true}),updateDetails:async()=>{changed++;}}});
+  await assert.rejects(empty.cmd('editPlaylistDetails',{uri,name:'   '}),/A playlist needs a name/);
+  assert.equal(changed,0);
+  const missingVisibility=fixture({PlaylistAPI:{getMetadata:async()=>({isOwnedBySelf:true}),updateDetails:async()=>{changed++;}}});
+  await assert.rejects(missingVisibility.cmd('editPlaylistDetails',{uri,published:false}),/this Spotify version cannot edit playlist details/);
+  assert.equal(changed,0);
+  const limited=fixture({PlaylistAPI:{getMetadata:async()=>({isOwnedBySelf:true}),updateDetails:async()=>{throw {status:429};}}});
+  await assert.rejects(limited.cmd('editPlaylistDetails',{uri,name:'Fresh'}),/rate-limiting changes; try again later/);
+  const refused=fixture({PlaylistAPI:{getMetadata:async()=>({isOwnedBySelf:true}),updateDetails:async()=>{}},RootlistAPI:{setPublishedState:async()=>{throw {status:403};}}});
+  await assert.rejects(refused.cmd('editPlaylistDetails',{uri,published:true}),/Spotify did not allow this change/);
+});
 test('playlist photo removal checks ownership and maps Spotify refusals',async()=>{
   for (const meta of [
     {isOwnedBySelf:false,owner:{username:'someone-else'}},

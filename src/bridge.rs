@@ -210,6 +210,9 @@ pub struct Collection {
     /// An own playlist with an uploaded cover instead of Spotify's default collage.
     #[serde(default)]
     pub custom_img: bool,
+    /// The playlist is public (visible to everyone), not private.
+    #[serde(default)]
+    pub published: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -791,8 +794,8 @@ impl Worker {
                         self.emit(Evt::Notice(done));
                         // Spotify's services need a moment before reads show the change.
                         std::thread::sleep(Duration::from_millis(400));
-                        if op == "uploadPlaylistImage" || op == "removePlaylistImage" {
-                            // Refresh only this playlist so the page and sidebar thumbnail follow;
+                        if op == "uploadPlaylistImage" || op == "removePlaylistImage" || op == "editPlaylistDetails" {
+                            // Refresh only this playlist so the page and sidebar follow;
                             // the rest of Your Library stays as it is.
                             if let Some(uri) = arg.get("uri").and_then(|v| v.as_str()) {
                                 self.handle(Cmd::PlaylistRefresh(uri.to_string()))?;
@@ -812,6 +815,12 @@ impl Worker {
                             self.emit(Evt::Notice(format!("Couldn't change the playlist image: {e}")));
                         } else if op == "removePlaylistImage" {
                             self.emit(Evt::Notice(format!("Couldn't remove the playlist photo: {e}")));
+                        } else if op == "editPlaylistDetails" {
+                            self.emit(Evt::Notice(format!("Couldn't save playlist details: {e}")));
+                            // Name/description may already be saved when visibility fails; resync page and sidebar.
+                            if let Some(uri) = arg.get("uri").and_then(|v| v.as_str()) {
+                                self.handle(Cmd::PlaylistRefresh(uri.to_string()))?;
+                            }
                         } else {
                             self.emit(Evt::Notice(format!("Spotify refused: {e}")));
                         }
@@ -1271,8 +1280,9 @@ mod tests {
                 let expression = req["params"]["expression"].as_str().unwrap();
                 assert!(expression.contains(method), "expected {method}, got {expression}");
                 calls.push(method.to_string());
+                let value = if reply.get("err").is_some() { reply } else { json!({"ok":reply}) };
                 socket.send(Message::Text(json!({
-                    "id":req["id"], "result":{"result":{"value":json!({"ok":reply}).to_string()}}
+                    "id":req["id"], "result":{"result":{"value":value.to_string()}}
                 }).to_string().into())).unwrap();
             }
             calls
@@ -1299,17 +1309,32 @@ mod tests {
     #[test]
     fn image_edits_refresh_only_the_playlist_without_reloading_the_library() {
         let uri = "spotify:playlist:0000000000000000000001";
-        for (op, reply) in [("uploadPlaylistImage", "updated"), ("removePlaylistImage", "removed")] {
-            let page = json!({"source_account":"a","name":"Fresh","img":"https://new.example/cover.jpg","own":true,"editable":true,"custom_img":false});
+        for (op, reply) in [("uploadPlaylistImage", "updated"), ("removePlaylistImage", "removed"), ("editPlaylistDetails", "updated")] {
+            let page = json!({"source_account":"a","name":"Fresh","img":"https://new.example/cover.jpg","own":true,"editable":true,"custom_img":false,"published":true});
             let (mut w, rx, server) = library_worker_fixture(vec![
                 ("cmd(", json!(reply)),
                 ("playlistRefresh(", page),
             ]);
             w.handle(Cmd::Edit { op, arg: json!({"uri":uri}), done: "done".into(), reload: vec![uri.into()] }).unwrap();
             let events: Vec<_> = rx.try_iter().collect();
-            assert!(matches!(&events[..], [Evt::Notice(d), Evt::PlaylistRefresh(u, Ok(c))] if d=="done" && u==uri && c.img=="https://new.example/cover.jpg" && c.editable && !c.custom_img), "{op}: {events:?}");
+            assert!(matches!(&events[..], [Evt::Notice(d), Evt::PlaylistRefresh(u, Ok(c))] if d=="done" && u==uri && c.img=="https://new.example/cover.jpg" && c.editable && !c.custom_img && c.published), "{op}: {events:?}");
             assert_eq!(server.join().unwrap(), vec!["cmd(", "playlistRefresh("], "{op} must not reload the library");
         }
+    }
+
+    #[test]
+    fn failed_details_edit_shows_a_clear_error_and_resyncs_the_playlist() {
+        let uri = "spotify:playlist:0000000000000000000001";
+        let page = json!({"source_account":"a","name":"Fresh name","own":true,"editable":true,"published":false});
+        let (mut w, rx, server) = library_worker_fixture(vec![
+            ("cmd(", json!({"err":"Spotify did not allow this change"})),
+            ("playlistRefresh(", page),
+        ]);
+        w.handle(Cmd::Edit { op: "editPlaylistDetails", arg: json!({"uri":uri,"name":"Fresh name","published":false}), done: "done".into(), reload: vec![uri.into()] }).unwrap();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(matches!(&events[..], [Evt::Notice(n), Evt::PlaylistRefresh(u, Ok(c))]
+            if n == "Couldn't save playlist details: Spotify did not allow this change" && u == uri && c.name == "Fresh name" && !c.published), "{events:?}");
+        assert_eq!(server.join().unwrap(), vec!["cmd(", "playlistRefresh("], "failure must resync without reloading the library");
     }
 
     #[test]

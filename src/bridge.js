@@ -152,13 +152,15 @@ window.__tonebox = (() => {
     const message = String(e?.message || e || "").trim();
     return message ? `Spotify ${action} failed: ${message}` : `Spotify ${action} failed`;
   };
-  // Common checks for playlist image writes: ready account, API available, own playlist, editable.
-  const playlistImageWrite = async (uri, required) => {
+  // Common checks for playlist writes: ready account, APIs available, own playlist, editable.
+  const playlistWriteTarget = async (uri, required, rootRequired = [], unavailable = "this Spotify version cannot change playlist images", lockMessage = "you can only change the image of a playlist you own") => {
     const who = account();
     if (!who) throw new Error("Spotify is not ready; try again");
     const api = Spicetify.Platform.PlaylistAPI;
-    if (!api || typeof api.getMetadata !== "function" || !required.every((m) => typeof api[m] === "function")) {
-      throw new Error("this Spotify version cannot change playlist images");
+    const root = Spicetify.Platform.RootlistAPI;
+    if (!api || typeof api.getMetadata !== "function" || !required.every((m) => typeof api[m] === "function")
+      || !rootRequired.every((m) => typeof root?.[m] === "function")) {
+      throw new Error(unavailable);
     }
     let meta;
     try {
@@ -169,9 +171,9 @@ window.__tonebox = (() => {
     if (!meta) throw new Error("Spotify could not find this playlist");
     const own = !!(meta.isOwnedBySelf || (meta.owner?.username && meta.owner.username === who));
     if (!own || meta.canEditMetadata === false) {
-      throw new Error("you can only change the image of a playlist you own");
+      throw new Error(lockMessage);
     }
-    return api;
+    return {api, root};
   };
   const retrySeconds = e => {
     const h = e?.response?.headers || e?.headers;
@@ -195,7 +197,7 @@ window.__tonebox = (() => {
   };
   const playlistHeader = (m, uri, who) => {
     const own = !!(m.isOwnedBySelf || (m.owner?.username && who && m.owner.username === who));
-    return {name:m.name||"",sub:"Playlist",desc:m.description||"",owner:m.owner?.displayName||m.owner?.name||"",img:firstImg(m.images),ctx:uri,source_account:who,own,editable:own && m.canEditMetadata !== false,custom_img:own && hasCustomImage(m.images)};
+    return {name:m.name||"",sub:"Playlist",desc:m.description||"",owner:m.owner?.displayName||m.owner?.name||"",img:firstImg(m.images),ctx:uri,source_account:who,own,editable:own && m.canEditMetadata !== false,custom_img:own && hasCustomImage(m.images),published:!!m.isPublished};
   };
   const readPlaylistMeta = async (uri, refresh, alreadyLimited) => {
     let m = {}, retry = alreadyLimited, status = retry ? "limited" : "";
@@ -759,7 +761,7 @@ window.__tonebox = (() => {
           let bytes;
           try { bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0)); } catch (_) { throw new Error("the image data is not valid"); }
           if (!bytes.length) throw new Error("the image is empty");
-          const api = await playlistImageWrite(uri, ["uploadImage", "updateDetails"]);
+          const {api} = await playlistWriteTarget(uri, ["uploadImage", "updateDetails"]);
           let token;
           try {
             token = await api.uploadImage(new Blob([bytes], { type: "image/jpeg" }));
@@ -779,13 +781,45 @@ window.__tonebox = (() => {
         case "removePlaylistImage": {
           const uri = String(arg?.uri || "");
           if (!uri.startsWith("spotify:playlist:")) throw new Error("that is not a playlist");
-          const api = await playlistImageWrite(uri, ["updateDetails"]);
+          const {api} = await playlistWriteTarget(uri, ["updateDetails"]);
           try {
             await api.updateDetails(uri, { imageUploadToken: null });
           } catch (e) {
             throw new Error(imageFailure(e, "playlist image removal"));
           }
           return "removed";
+        }
+        // Save playlist name, description and/or public/private state in one dialog action.
+        case "editPlaylistDetails": {
+          const uri = String(arg?.uri || "");
+          if (!uri.startsWith("spotify:playlist:")) throw new Error("that is not a playlist");
+          const wantPublish = typeof arg?.published === "boolean";
+          const {api, root} = await playlistWriteTarget(
+            uri, ["updateDetails"], wantPublish ? ["setPublishedState"] : [], "this Spotify version cannot edit playlist details",
+            "you can only change the details of a playlist you own"
+          );
+          const details = {};
+          if (typeof arg?.name === "string") {
+            const name = arg.name.trim();
+            if (!name) throw new Error("A playlist needs a name");
+            details.name = name;
+          }
+          if (typeof arg?.description === "string") details.description = arg.description.trim();
+          if (Object.keys(details).length) {
+            try {
+              await api.updateDetails(uri, details);
+            } catch (e) {
+              throw new Error(imageFailure(e, "playlist details change"));
+            }
+          }
+          if (wantPublish) {
+            try {
+              await root.setPublishedState(uri, arg.published);
+            } catch (e) {
+              throw new Error(imageFailure(e, "playlist visibility change"));
+            }
+          }
+          return "updated";
         }
         case "deletePlaylist": {
           await Spicetify.Platform.RootlistAPI.remove([{ uri: arg }]);
