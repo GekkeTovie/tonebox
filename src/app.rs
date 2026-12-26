@@ -567,6 +567,8 @@ pub struct TonApp {
     /// The song playing when the history was last read (it's read again after a song change).
     recent_for: Option<String>,
     pages: HashMap<String, PageData>,
+    /// Playlist covers waiting to load before they replace the visible cover.
+    pending_playlist_images: HashMap<String, (String, Instant)>,
     /// Playlist suggestions, kept per playlist until its track list changes.
     recs: HashMap<String, RecCacheEntry>,
     route: Route,
@@ -846,6 +848,7 @@ impl TonApp {
             ui_font_path: None,
             recent_for: None,
             pages: HashMap::new(),
+            pending_playlist_images: HashMap::new(),
             recs: HashMap::new(),
             route: Route::Home,
             back: vec![],
@@ -1475,10 +1478,23 @@ impl TonApp {
                 if meta.source_account.is_empty() || meta.source_account != self.mixes.account {
                     return;
                 }
+                let img_ready = self.images.prepare(&meta.img);
                 let mut title = None;
+                let mut pending_img = None;
+                let mut clear_pending = false;
                 if let Some(PageData::Ready(c)) = self.pages.get_mut(uri) {
                     let mut changed = false;
-                    if c.img != meta.img { c.img = meta.img; changed = true; }
+                    if c.img != meta.img {
+                        if img_ready {
+                            c.img = meta.img;
+                            changed = true;
+                            clear_pending = true;
+                        } else {
+                            pending_img = Some(meta.img);
+                        }
+                    } else {
+                        clear_pending = true;
+                    }
                     if c.name != meta.name && !meta.name.is_empty() { c.name = meta.name; changed = true; }
                     if c.sub != meta.sub && !meta.sub.is_empty() { c.sub = meta.sub; changed = true; }
                     if c.desc != meta.desc { c.desc = meta.desc; changed = true; }
@@ -1486,11 +1502,39 @@ impl TonApp {
                     if c.own != meta.own { c.own = meta.own; changed = true; }
                     if changed { title = Some(c.name.clone()); }
                 }
+                if let Some(img) = pending_img {
+                    self.pending_playlist_images.insert(uri.to_string(), (img, Instant::now()));
+                } else if clear_pending {
+                    self.pending_playlist_images.remove(uri);
+                }
                 if let Some(name) = title {
                     self.playlist_metadata_update(uri, &name);
                 }
             }
             Err(e) => crate::logger::warn(&format!("playlist refresh failed ({uri}): {e}")),
+        }
+    }
+
+    /// Swap in a resynced cover once its image is ready; keep the old cover visible until then.
+    fn apply_pending_playlist_images(&mut self) {
+        if self.pending_playlist_images.is_empty() {
+            return;
+        }
+        let pending: Vec<(String, String, Instant)> = self
+            .pending_playlist_images
+            .iter()
+            .map(|(uri, (img, at))| (uri.clone(), img.clone(), *at))
+            .collect();
+        for (uri, img, at) in pending {
+            if self.images.prepare(&img) {
+                if let Some(PageData::Ready(c)) = self.pages.get_mut(&uri) {
+                    c.img = img;
+                }
+                self.pending_playlist_images.remove(&uri);
+            } else if at.elapsed() > Duration::from_secs(10) {
+                crate::logger::warn(&format!("cover refresh timed out ({uri})"));
+                self.pending_playlist_images.remove(&uri);
+            }
         }
     }
 
@@ -1948,6 +1992,7 @@ impl TonApp {
                         self.library.clear();
                         self.library_loaded=false;
                         self.pages.clear();
+                        self.pending_playlist_images.clear();
                         self.recs.clear();
                         self.mixes = Default::default();
                         self.engine_ready = false;
@@ -1965,6 +2010,7 @@ impl TonApp {
                     if changed {
                         // Never carry links, old track results or previous-account pages across logins.
                         if known {self.pages.clear();} else {self.pages.retain(|_,p|matches!(p,PageData::Loading));}
+                        self.pending_playlist_images.clear();
                         self.recs.clear();
                         self.library.clear();
                         self.library_loaded=false;
@@ -1987,6 +2033,7 @@ impl TonApp {
                         self.library.clear();
                         self.library_loaded=false;
                         self.pages.clear();
+                        self.pending_playlist_images.clear();
                         self.recs.clear();
                         self.library_toggle=None;
                         self.back.clear(); self.fwd.clear();
@@ -2200,6 +2247,7 @@ impl TonApp {
         // A matching live-state event already in the queue wins over the timeout.
         self.pump_shared_links(ctx);
         self.images.pump(ctx);
+        self.apply_pending_playlist_images();
         // Word moments that came back: put them on the lines when the song still plays.
         while let Ok((id, w)) = self.word_back.try_recv() {
             let now = self.state.uri.rsplit(':').next().unwrap_or("").to_string();
@@ -4292,6 +4340,7 @@ impl TonApp {
             ui_font_path: None,
             recent_for: None,
             pages: HashMap::new(),
+            pending_playlist_images: HashMap::new(),
             recs: HashMap::new(),
             route: Route::Home,
             back: vec![],

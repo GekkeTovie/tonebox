@@ -851,14 +851,20 @@ mod tests {
         assert_eq!(cmds.len(), 2);
         assert!(cmds.iter().all(|c| matches!(c, Cmd::PlaylistMeta(u) if u == uri)));
         assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.tracks.len() == 1));
+        let new_img = "https://new.example/cover.jpg";
+        app.images.fixture_loading(new_img);
         evt_tx.send(Evt::PlaylistMeta(uri.into(), Ok(Collection {
             ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
-            img: "https://new.example/cover.jpg".into(), ..Default::default()
+            img: new_img.into(), ..Default::default()
         }))).unwrap();
+        app.pump(&ctx);
+        // Keep the old cover visible until the replacement image is ready.
+        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.img == "https://old.example/cover.jpg" && c.tracks.len() == 1));
+        app.images.fixture_cover(&ctx, new_img);
         app.pump(&ctx);
         match app.pages.get(uri) {
             Some(PageData::Ready(c)) => {
-                assert_eq!(c.img, "https://new.example/cover.jpg");
+                assert_eq!(c.img, new_img);
                 assert_eq!(c.tracks.len(), 1);
             }
             _ => panic!("page must stay open while its metadata refreshes"),
