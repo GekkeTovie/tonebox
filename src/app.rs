@@ -744,6 +744,8 @@ pub struct TonApp {
     rename_playlist: Option<(String, String)>,
     /// The Edit details dialog for an own playlist, with the draft fields.
     edit_details: Option<EditDetailsDraft>,
+    /// Sidebar Edit details waits for fresh metadata before opening the dialog.
+    pending_edit_details: Option<String>,
     /// A playlist delete the person asked for: (uri, name).
     delete_playlist: Option<(String, String)>,
     /// Search results shown: 0 All, 1 Songs, 2 Albums, 3 Artists, 4 Playlists.
@@ -965,6 +967,7 @@ impl TonApp {
             live_at: Instant::now(),
             rename_playlist: None,
             edit_details: None,
+            pending_edit_details: None,
             delete_playlist: None,
             search_tab: 0,
             panel_open: false,
@@ -1458,6 +1461,7 @@ impl TonApp {
     }
 
     fn go_now(&mut self, r: Route) {
+        self.pending_edit_details = None;
         if self.route != r {
             self.back.push(std::mem::replace(&mut self.route, r.clone()));
             self.fwd.clear();
@@ -1511,6 +1515,12 @@ impl TonApp {
                 }
                 if !meta.name.is_empty() {
                     self.sync_sidebar_playlist(uri, &meta.name, &meta.img, meta.custom_img, meta.editable);
+                }
+                if self.pending_edit_details.as_deref() == Some(uri) {
+                    self.pending_edit_details = None;
+                    if self.edit_details.is_none() && meta.own && meta.editable {
+                        self.open_edit_details(uri, &meta);
+                    }
                 }
                 let img_ready = self.images.prepare(&meta.img);
                 let mut title = None;
@@ -1566,7 +1576,12 @@ impl TonApp {
             }
             Err(e) => {
                 crate::logger::warn(&format!("playlist refresh failed ({uri}): {e}"));
-                self.notify(format!("Couldn't refresh the playlist: {e}"));
+                if self.pending_edit_details.as_deref() == Some(uri) {
+                    self.pending_edit_details = None;
+                    self.notify(format!("Couldn't open playlist details: {e}"));
+                } else {
+                    self.notify(format!("Couldn't refresh the playlist: {e}"));
+                }
             }
         }
     }
@@ -1711,11 +1726,33 @@ impl TonApp {
         }
     }
 
+    /// Open Edit details for a playlist that is already loaded in the page cache.
+    fn open_edit_details_from_page(&mut self, uri: &str) {
+        let Some(PageData::Ready(data)) = self.pages.get(uri) else { return };
+        let data = data.clone();
+        self.open_edit_details(uri, &data);
+    }
+
+    /// Open Edit details from a sidebar card; fetch fresh metadata when the page is not loaded.
+    fn open_edit_details_from_card(&mut self, uri: &str, card: &Card) {
+        if !uri.starts_with("spotify:playlist:") || !card.own || !card.editable { return; }
+        if let Some(PageData::Ready(data)) = self.pages.get(uri) {
+            if data.own && data.editable {
+                let data = data.clone();
+                self.open_edit_details(uri, &data);
+                return;
+            }
+        }
+        self.pending_edit_details = Some(uri.to_string());
+        self.bridge.send(Cmd::PlaylistRefresh(uri.to_string()));
+    }
+
     /// Open the Edit details dialog with the playlist's current name, description and visibility.
     fn open_edit_details(&mut self, uri: &str, data: &Collection) {
         if !uri.starts_with("spotify:playlist:") || !data.own || !data.editable {
             return;
         }
+        self.pending_edit_details = None;
         self.edit_details = Some(EditDetailsDraft {
             uri: uri.to_string(),
             name: data.name.clone(),
@@ -4548,6 +4585,7 @@ impl TonApp {
             live_at: Instant::now(),
             rename_playlist: None,
             edit_details: None,
+            pending_edit_details: None,
             delete_playlist: None,
             search_tab: 0,
             panel_open: false,

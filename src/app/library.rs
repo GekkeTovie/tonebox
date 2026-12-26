@@ -137,6 +137,10 @@ impl TonApp {
         }
         if c.kind == "playlist" && c.own {
             ui.separator();
+            if c.editable && menu_action(ui, Icon::Edit, "Edit details", None, true).clicked() {
+                self.open_edit_details_from_card(uri, c);
+                ui.close();
+            }
             if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
                 self.rename_playlist = Some((uri.clone(), c.name.clone()));
                 ui.close();

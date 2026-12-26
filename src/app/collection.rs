@@ -4,7 +4,7 @@ impl TonApp {
     // The title/cover's secondary click and the keyboard/touch-friendly ellipsis are two
     // entrances to precisely the same menu. A restricted / weekly page gets link and local
     // pin actions only; never offer an edit that assumes writable or even readable tracks.
-    pub(super) fn playlist_header_menu(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>) {
+    pub(super) fn playlist_header_menu(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>, editable: bool) {
         ui.set_min_width(202.);
         let Some(canonical) = made_for_you::playlist_uri(uri) else { return };
         let url = format!("https://open.spotify.com/playlist/{}", &canonical["spotify:playlist:".len()..]);
@@ -40,6 +40,10 @@ impl TonApp {
                 ui.close();
             }
             if own {
+                if editable && menu_action(ui, Icon::Edit, "Edit details", None, true).clicked() {
+                    self.open_edit_details_from_page(uri);
+                    ui.close();
+                }
                 if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
                     self.rename_playlist = Some((uri.into(), name.into()));
                     ui.close();
@@ -52,9 +56,9 @@ impl TonApp {
         }
     }
 
-    pub(super) fn playlist_more(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>) {
+    pub(super) fn playlist_more(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>, editable: bool) {
         ui.menu_button(egui::RichText::new("•••").font(bold(15.)).color(self.c("subtext")), |ui| {
-            self.playlist_header_menu(ui, uri, name, owner);
+            self.playlist_header_menu(ui, uri, name, owner, editable);
         }).response.on_hover_text("More playlist options");
     }
 
@@ -106,7 +110,7 @@ impl TonApp {
                     } else { &data.name };
                     let name = name.to_string();
                     ui.add(egui::Label::new(egui::RichText::new(&name).heading()).sense(Sense::click()))
-                        .context_menu(|ui| self.playlist_header_menu(ui, uri, &name, None));
+                        .context_menu(|ui| self.playlist_header_menu(ui, uri, &name, None, false));
                     if !data.owner.is_empty() { ui.label(&data.owner); }
                     ui.label(match data.items_status.as_str() {
                         "limited" => "Spotify is rate-limiting requests. Try again later.",
@@ -114,7 +118,7 @@ impl TonApp {
                         _ => "The track list couldn't be loaded from Spotify.",
                     });
                     made_for_you::spotify_link(ui, uri);
-                    self.playlist_more(ui, uri, &name, None);
+                    self.playlist_more(ui, uri, &name, None, false);
                     if data.items_status != "unavailable" && self.conn == Conn::Connected
                         && self.mixes.can_retry_page(uri)
                         && ui.button("Retry track list").clicked() {
@@ -194,7 +198,7 @@ impl TonApp {
                 }
             }
             if uri.starts_with("spotify:playlist:") {
-                header.context_menu(|ui| self.playlist_header_menu(ui, uri, &data.name, Some(own_playlist)));
+                header.context_menu(|ui| self.playlist_header_menu(ui, uri, &data.name, Some(own_playlist), own_playlist && data.editable));
             }
             // Action bar.
             ui.add_space(12.0);
@@ -268,7 +272,7 @@ impl TonApp {
                 }
                 // A playlist's own menu: copy it, duplicate it, or rename or delete it when it is yours.
                 if uri.starts_with("spotify:playlist:") {
-                    self.playlist_more(ui, uri, &data.name, Some(own_playlist));
+                    self.playlist_more(ui, uri, &data.name, Some(own_playlist), own_playlist && data.editable);
                 }
                 // Album and artist pages get their own menu: share the page, or jump from an
                 // album to the artist of its first track.
@@ -1158,7 +1162,7 @@ mod tests {
         use egui::{Event, Key, Modifiers, PointerButton, Pos2, RawInput};
         const URI: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
         const URL: &str = "https://open.spotify.com/playlist/aaaaaaaaaaaaaaaaaaaaaa";
-        for (secondary, own, editable, custom) in [(true, false, false, false), (false, true, true, false), (false, true, true, true)] {
+        for (secondary, own, editable, custom) in [(true, false, false, false), (false, true, true, false), (true, true, false, false), (false, true, true, true)] {
             let ctx = egui::Context::default();
             let mut app = TonApp::test_app(&ctx);
             app.mixes.identify("synthetic-account");
@@ -1199,6 +1203,7 @@ mod tests {
                 assert!(visible(&menu,s), "entry={secondary}, missing {s}: {menu:?}");
             }
             assert_eq!(visible(&menu,"Rename"),own); assert_eq!(visible(&menu,"Delete"),own);
+            assert_eq!(visible(&menu,"Edit details"), own && editable, "Edit details only for own editable playlists");
             assert!(!visible(&menu,"Change image") && !visible(&menu,"Remove photo"), "image actions live in the Edit details dialog");
             let pin = pos(&menu, "Pin in Your Library");
             frame(&mut app, vec![Event::PointerMoved(pin)]);
@@ -1378,29 +1383,125 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_playlist_menu_has_no_image_actions() {
+    fn sidebar_playlist_menu_offers_edit_details_only_for_own_editable_playlists() {
         use crate::bridge::Bridge;
         use egui::{Pos2, RawInput};
         const URI: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        for (own, editable) in [(true, true), (true, false), (false, false)] {
+            let ctx = egui::Context::default();
+            let mut app = TonApp::test_app(&ctx);
+            app.mixes.identify("synthetic-account");
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+            app.bridge = Bridge { tx, rx: evt_rx };
+            let card = Card { uri: URI.into(), kind: "playlist".into(), name: "Synthetic sidebar".into(), own, editable, custom_img: true, ..Default::default() };
+            let mut now = 0.;
+            let mut frame = |events: Vec<egui::Event>| -> Vec<String> {
+                now += 0.1;
+                let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))), events, ..Default::default() }, |ui| app.sidebar_context_menu(ui, &card));
+                let mut labels = Vec::new();
+                for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+                labels.into_iter().map(|(t, _)| t).collect()
+            };
+            frame(vec![]);
+            let labels = frame(vec![]);
+            assert_eq!(labels.iter().any(|l| l == "Edit details"), own && editable, "own={own} editable={editable}: {labels:?}");
+            assert_eq!(labels.iter().any(|l| l == "Rename"), own, "own playlist menu: {labels:?}");
+            assert!(!labels.iter().any(|l| l == "Change image" || l == "Remove photo"), "image actions moved to the Edit details dialog: {labels:?}");
+        }
+    }
+
+    #[test]
+    fn edit_details_opens_from_playlist_menu_and_sidebar_menu() {
+        use crate::bridge::{Bridge, Cmd};
+        use egui::{Event, Pos2, RawInput};
+        const URI: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        // Playlist header menu: uses the loaded page and opens with its values.
         let ctx = egui::Context::default();
         let mut app = TonApp::test_app(&ctx);
         app.mixes.identify("synthetic-account");
         let (tx, _rx) = std::sync::mpsc::channel();
         let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
         app.bridge = Bridge { tx, rx: evt_rx };
-        let card = Card { uri: URI.into(), kind: "playlist".into(), name: "Synthetic sidebar".into(), own: true, editable: true, custom_img: true, ..Default::default() };
+        let page = Collection { ctx: URI.into(), name: "Menu playlist".into(), desc: "From the page".into(), own: true, editable: true, custom_img: true, published: true, ..Default::default() };
+        app.pages.insert(URI.into(), PageData::Ready(page));
         let mut now = 0.;
-        let mut frame = |events: Vec<egui::Event>| -> Vec<String> {
+        let mut menu_frame = |app: &mut TonApp, events: Vec<Event>| -> (Vec<(String, Pos2)>, Vec<egui::OutputCommand>) {
+            now += 0.1;
+            let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))), events, ..Default::default() }, |ui| app.playlist_header_menu(ui, URI, "Menu playlist", Some(true), true));
+            let mut labels = Vec::new();
+            for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+            (labels, out.platform_output.commands)
+        };
+        menu_frame(&mut app, vec![]);
+        let (labels, _) = menu_frame(&mut app, vec![]);
+        let details_pos = labels.iter().find(|(t, _)| t == "Edit details").expect("Edit details in playlist menu").1;
+        menu_frame(&mut app, vec![Event::PointerMoved(details_pos)]);
+        for pressed in [true, false] {
+            menu_frame(&mut app, vec![Event::PointerButton { pos: details_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        menu_frame(&mut app, vec![]);
+        let draft = app.edit_details.as_ref().expect("playlist menu opens Edit details");
+        assert_eq!((draft.uri.as_str(), draft.name.as_str(), draft.description.as_str(), draft.published), (URI, "Menu playlist", "From the page", true));
+
+        // Sidebar menu: fetches fresh metadata when the playlist page is not loaded.
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.mixes.identify("synthetic-account");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx, rx: evt_rx };
+        let card = Card { uri: URI.into(), kind: "playlist".into(), name: "Sidebar playlist".into(), own: true, editable: true, ..Default::default() };
+        let mut now = 0.;
+        let mut sidebar_frame = |app: &mut TonApp, events: Vec<Event>| -> Vec<(String, Pos2)> {
             now += 0.1;
             let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))), events, ..Default::default() }, |ui| app.sidebar_context_menu(ui, &card));
             let mut labels = Vec::new();
             for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
-            labels.into_iter().map(|(t, _)| t).collect()
+            labels
         };
-        frame(vec![]);
-        let labels = frame(vec![]);
-        assert!(labels.iter().any(|l| l == "Rename") && labels.iter().any(|l| l == "Delete"), "own playlist menu: {labels:?}");
-        assert!(!labels.iter().any(|l| l == "Change image" || l == "Remove photo"), "image actions moved to the Edit details dialog: {labels:?}");
+        sidebar_frame(&mut app, vec![]);
+        let labels = sidebar_frame(&mut app, vec![]);
+        let details_pos = labels.iter().find(|(t, _)| t == "Edit details").expect("Edit details in sidebar menu").1;
+        sidebar_frame(&mut app, vec![Event::PointerMoved(details_pos)]);
+        for pressed in [true, false] {
+            sidebar_frame(&mut app, vec![Event::PointerButton { pos: details_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        sidebar_frame(&mut app, vec![]);
+        assert_eq!(app.pending_edit_details.as_deref(), Some(URI));
+        assert!(rx.try_iter().any(|c| matches!(c, Cmd::PlaylistRefresh(u) if u == URI)), "sidebar Edit details must request fresh metadata");
+        let meta = Collection { source_account: "synthetic-account".into(), ctx: URI.into(), name: "Sidebar playlist".into(), desc: "From the sidebar".into(), own: true, editable: true, published: false, ..Default::default() };
+        app.apply_playlist_refresh(URI, Ok(meta.clone()));
+        let draft = app.edit_details.as_ref().expect("sidebar menu opens Edit details after metadata loads");
+        assert_eq!((draft.uri.as_str(), draft.name.as_str(), draft.description.as_str(), draft.published), (URI, "Sidebar playlist", "From the sidebar", false));
+        assert!(app.pending_edit_details.is_none());
+
+        // A late sidebar response must not overwrite a draft the user already opened.
+        app.edit_details = None;
+        app.pending_edit_details = Some(URI.into());
+        app.open_edit_details(URI, &meta);
+        assert!(app.pending_edit_details.is_none(), "opening the dialog cancels the pending sidebar fetch");
+        app.edit_details.as_mut().unwrap().name = "Kept draft".into();
+        app.apply_playlist_refresh(URI, Ok(meta));
+        assert_eq!(app.edit_details.as_ref().expect("draft stays open").name, "Kept draft");
+
+        // The sidebar uses a loaded page directly without asking the bridge again.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx, rx: evt_rx };
+        app.edit_details = None;
+        app.pages.insert(URI.into(), PageData::Ready(Collection { own: true, editable: true, name: "Loaded page".into(), desc: "Cached".into(), published: true, ..Default::default() }));
+        app.open_edit_details_from_card(URI, &card);
+        let cached = app.edit_details.as_ref().expect("loaded page opens Edit details immediately");
+        assert_eq!((cached.name.as_str(), cached.description.as_str()), ("Loaded page", "Cached"));
+        assert!(!rx.try_iter().any(|c| matches!(c, Cmd::PlaylistRefresh(_))), "loaded page needs no refresh request");
+
+        // A failed sidebar metadata load clears the pending state with a clear notice.
+        app.edit_details = None;
+        app.pending_edit_details = Some(URI.into());
+        app.apply_playlist_refresh(URI, Err("Spotify did not allow this read".into()));
+        assert!(app.pending_edit_details.is_none());
+        assert!(app.notice.as_ref().is_some_and(|(m, _)| m.contains("Couldn't open playlist details")), "missing failure notice: {:?}", app.notice);
     }
 
     #[test]
