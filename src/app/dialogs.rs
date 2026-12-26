@@ -158,7 +158,96 @@ impl TonApp {
         }
     }
 
-    /// The playlist dialogs (new, rename, delete), drawn over the window.
+    /// Spotify-style Edit details dialog for an own editable playlist, opened by clicking its cover.
+    pub(super) fn edit_details_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut draft) = self.edit_details.take() else { return };
+        let text = self.c("text");
+        let sub = self.c("subtext");
+        let card = self.c("main-elevated");
+        let accent = self.c("button");
+        let highlight = self.c("highlight");
+        let field_bg = self.c("main");
+        let (img, custom_img) = match self.pages.get(&draft.uri) {
+            Some(PageData::Ready(c)) => (c.img.clone(), c.custom_img),
+            _ => (draft.img.clone(), draft.custom_img),
+        };
+        let mut save = false;
+        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        let mut change_photo = false;
+        let mut remove_photo = false;
+        let content_w = (ctx.content_rect().width() - 80.0).clamp(300.0, 640.0);
+        let narrow = content_w < 480.0;
+        let cover_w = if narrow { 140.0 } else { 190.0 };
+        let modal = egui::Modal::new(egui::Id::unique("tonebox-edit-details"))
+            .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
+            .show(ctx, |ui| {
+                ui.set_width(content_w);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Edit details").font(bold(20.0)).color(text));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, 28.0, 0.5, sub, text, true).on_hover_text("Close").clicked() {
+                            cancel = true;
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(cover_w);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_w), Sense::hover());
+                        self.cov(ui.painter(), rect, &img, 6.0, false);
+                        ui.add_space(8.0);
+                        let w = ui.available_width();
+                        if detail_action_button(ui, "Change photo", w, highlight, text) { change_photo = true; }
+                        if custom_img && detail_action_button(ui, "Remove photo", w, highlight, text) { remove_photo = true; }
+                    });
+                    ui.add_space(if narrow { 12.0 } else { 16.0 });
+                    ui.vertical(|ui| {
+                        let field_w = ui.available_width();
+                        ui.label(egui::RichText::new("Name").font(bold(13.0)).color(sub));
+                        ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("Playlist name")
+                            .font(regular(15.0)).desired_width(field_w).background_color(field_bg));
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Description").font(bold(13.0)).color(sub));
+                        ui.add(egui::TextEdit::multiline(&mut draft.description).hint_text("Add an optional description")
+                            .font(regular(15.0)).desired_rows(4).desired_width(field_w).background_color(field_bg));
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new(format!("Visibility: {}", if draft.published { "Public" } else { "Private" }))
+                            .font(regular(13.0)).color(sub));
+                        let vis_label = if draft.published { "Make private" } else { "Make public" };
+                        let vis = egui::Button::new(egui::RichText::new(vis_label).font(bold(13.0)).color(text))
+                            .fill(highlight).corner_radius(16).min_size(vec2(0.0, 32.0));
+                        if ui.add(vis).clicked() { draft.published = !draft.published; }
+                    });
+                });
+                ui.add_space(14.0);
+                ui.add(egui::Label::new(egui::RichText::new("By uploading a photo, you confirm that you have the right to use it and that it follows Spotify's Terms of Service and Content Policy.").font(regular(12.0)).color(sub)).wrap());
+                ui.add_space(16.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let main = egui::Button::new(egui::RichText::new("Save").font(bold(14.0)).color(on(accent)))
+                        .fill(accent).corner_radius(16).min_size(vec2(0.0, 32.0));
+                    if ui.add_enabled(!draft.name.trim().is_empty(), main).clicked() { save = true; }
+                    if ui.add(egui::Button::new(egui::RichText::new("Cancel").font(bold(14.0)).color(text)).frame(false).min_size(vec2(0.0, 32.0))).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+        if save {
+            if let Some((op, arg, done)) = edit_details_edit(&draft) {
+                self.edit(op, arg, done, &[]);
+            }
+        } else if cancel || modal.should_close() {
+            // Closing or cancelling keeps the playlist unchanged.
+        } else {
+            let uri = draft.uri.clone();
+            self.edit_details = Some(draft);
+            if change_photo { self.change_playlist_image(&uri); }
+            if remove_photo { self.remove_playlist_image(&uri); }
+        }
+    }
+
+    /// The playlist dialogs (new, delete), drawn over the window.
     pub(super) fn playlist_dialog(&mut self, ctx: &egui::Context) {
         let text = self.c("text");
         let sub = self.c("subtext");
@@ -216,50 +305,6 @@ impl TonApp {
             }
         }
 
-        if let Some((uri, draft)) = self.rename_playlist.take() {
-            let mut typed = draft;
-            let mut save = false;
-            let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
-            let modal = egui::Modal::new(egui::Id::unique("tonebox-rename"))
-                .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
-                .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    ui.label(egui::RichText::new("Rename playlist").font(bold(20.0)).color(text));
-                    ui.add_space(12.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut typed).font(regular(15.0)).desired_width(ui.available_width()));
-                    if !r.has_focus() {
-                        r.request_focus();
-                    }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        save = true;
-                    }
-                    ui.add_space(20.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let main = egui::Button::new(egui::RichText::new("Save").font(bold(14.0)).color(on(accent))).fill(accent).corner_radius(16).min_size(vec2(0.0, 32.0));
-                        if ui.add_enabled(!typed.trim().is_empty(), main).clicked() {
-                            save = true;
-                        }
-                        if ui.add(egui::Button::new(egui::RichText::new("Cancel").font(bold(14.0)).color(text)).frame(false).min_size(vec2(0.0, 32.0))).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            if save {
-                let name = typed.trim().to_string();
-                if !name.is_empty() {
-                    let done = format!("Renamed to {name}");
-                    let reload = uri.clone();
-                    self.edit("renamePlaylist", json!({"uri": uri, "name": name}), done, &[reload.as_str()]);
-                } else {
-                    self.rename_playlist = Some((uri, typed));
-                }
-            } else if !cancel && !modal.should_close() {
-                // Still typing: keep the draft for the next frame.
-                self.rename_playlist = Some((uri, typed));
-            }
-        }
-
         if let Some((uri, name)) = self.delete_playlist.take() {
             let mut delete = false;
             let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
@@ -297,6 +342,44 @@ impl TonApp {
 }
 
 /// The trimmed name for a new playlist, or None while the name is empty.
+/// Full-width dialog button with centered text, matching the rounded accent pills.
+fn detail_action_button(ui: &mut Ui, label: &str, width: f32, fill: Color32, fg: Color32) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), bold(13.0), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() {
+        mix(fill, fg, 0.14)
+    } else if resp.hovered() {
+        mix(fill, fg, 0.08)
+    } else {
+        fill
+    };
+    ui.painter().rect_filled(rect, 16.0, fill);
+    ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    resp.clicked()
+}
+
+/// Build one edit command for the fields that differ from the values the dialog opened with.
+fn edit_details_edit(draft: &EditDetailsDraft) -> Option<(&'static str, serde_json::Value, String)> {
+    let name = draft.name.trim();
+    if name.is_empty() { return None; }
+    let description = draft.description.trim();
+    let mut arg = json!({"uri": draft.uri});
+    let mut changed = false;
+    if name != draft.original_name.trim() {
+        arg["name"] = json!(name);
+        changed = true;
+    }
+    if description != draft.original_description.trim() {
+        arg["description"] = json!(description);
+        changed = true;
+    }
+    if draft.published != draft.original_published {
+        arg["published"] = json!(draft.published);
+        changed = true;
+    }
+    changed.then(|| ("editPlaylistDetails", arg, "Playlist details updated".to_string()))
+}
+
 fn new_playlist_name(draft: &str) -> Option<String> {
     let name = draft.trim();
     (!name.is_empty()).then(|| name.to_string())
@@ -318,6 +401,33 @@ mod tests {
         assert_eq!(new_playlist_name("   "), None);
         assert_eq!(new_playlist_name("  Road trip  "), Some("Road trip".into()));
         assert!(new_playlist_edit("  ", &[]).is_none());
+    }
+
+    fn details_draft() -> EditDetailsDraft {
+        EditDetailsDraft {
+            uri: "spotify:playlist:mine".into(), name: "Old name".into(), description: "Old desc".into(), published: true,
+            original_name: "Old name".into(), original_description: "Old desc".into(), original_published: true,
+            img: String::new(), custom_img: false,
+        }
+    }
+
+    #[test]
+    fn edit_details_only_sends_changed_fields_and_refuses_empty_names() {
+        let mut draft = details_draft();
+        assert!(edit_details_edit(&draft).is_none());
+        draft.name = "  New name  ".into();
+        draft.description = "New desc".into();
+        draft.published = false;
+        let (op, arg, done) = edit_details_edit(&draft).expect("changes");
+        assert_eq!(op, "editPlaylistDetails");
+        assert_eq!(arg, json!({"uri": "spotify:playlist:mine", "name": "New name", "description": "New desc", "published": false}));
+        assert_eq!(done, "Playlist details updated");
+        draft.name = "   ".into();
+        assert!(edit_details_edit(&draft).is_none());
+        let mut only_visibility = details_draft();
+        only_visibility.published = false;
+        let (_, arg, _) = edit_details_edit(&only_visibility).expect("visibility change");
+        assert_eq!(arg, json!({"uri": "spotify:playlist:mine", "published": false}));
     }
 
     #[test]

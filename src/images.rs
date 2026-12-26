@@ -233,6 +233,17 @@ impl Images {
         }
     }
 
+    /// Ask for every piece of a cover and say whether all pieces are ready to draw.
+    pub fn prepare(&mut self, url: &str) -> bool {
+        let mut ready = true;
+        for u in url.split('|').filter(|s| !s.is_empty()) {
+            if self.get(u).is_none() {
+                ready = false;
+            }
+        }
+        ready
+    }
+
     /// The tiny blurred copy of a cover, for the lyrics backdrop. Asks for the cover when it is
     /// new, so the wash arrives with the picture.
     pub fn blurred(&mut self, url: &str) -> Option<egui::TextureId> {
@@ -316,6 +327,10 @@ mod tests {
 #[cfg(test)]
 impl Images {
     /// An original synthetic cover for native renderer tests. No network, disk caches or logged-in data.
+    pub(crate) fn fixture_loading(&mut self, name:&str) {
+        self.slots.insert(name.into(), Slot::Loading);
+    }
+
     pub(crate) fn fixture_cover(&mut self, ctx:&egui::Context, name:&str) {
         let n=96usize;let mut data=Vec::with_capacity(n*n);
         for y in 0..n {for x in 0..n{

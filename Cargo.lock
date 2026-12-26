@@ -3196,6 +3196,7 @@ dependencies = [
 name = "tonebox"
 version = "0.2.1"
 dependencies = [
+ "base64",
  "dirs",
  "eframe",
  "epaint",
@@ -3208,6 +3209,7 @@ dependencies = [
  "tungstenite",
  "ureq",
  "webbrowser",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

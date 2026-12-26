@@ -492,6 +492,19 @@ impl FrameProbe {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct EditDetailsDraft {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub published: bool,
+    pub original_name: String,
+    pub original_description: String,
+    pub original_published: bool,
+    pub img: String,
+    pub custom_img: bool,
+}
+
 pub struct TonApp {
     #[cfg(test)]
     offline_fixture: bool,
@@ -567,6 +580,8 @@ pub struct TonApp {
     /// The song playing when the history was last read (it's read again after a song change).
     recent_for: Option<String>,
     pages: HashMap<String, PageData>,
+    /// Playlist covers waiting to load before they replace the visible cover.
+    pending_playlist_images: HashMap<String, (String, Instant)>,
     /// Playlist suggestions, kept per playlist until its track list changes.
     recs: HashMap<String, RecCacheEntry>,
     route: Route,
@@ -725,8 +740,10 @@ pub struct TonApp {
     ext_checked: Instant,
     /// When Spotify's live list (the extensions and custom apps its page runs) was last read.
     live_at: Instant,
-    /// A playlist rename the person asked for: (uri, the name it has now).
-    rename_playlist: Option<(String, String)>,
+    /// The Edit details dialog for an own playlist, with the draft fields.
+    edit_details: Option<EditDetailsDraft>,
+    /// Sidebar Edit details waits for fresh metadata before opening the dialog.
+    pending_edit_details: Option<String>,
     /// A playlist delete the person asked for: (uri, name).
     delete_playlist: Option<(String, String)>,
     /// Search results shown: 0 All, 1 Songs, 2 Albums, 3 Artists, 4 Playlists.
@@ -846,6 +863,7 @@ impl TonApp {
             ui_font_path: None,
             recent_for: None,
             pages: HashMap::new(),
+            pending_playlist_images: HashMap::new(),
             recs: HashMap::new(),
             route: Route::Home,
             back: vec![],
@@ -945,7 +963,8 @@ impl TonApp {
             ext_stamp,
             ext_checked: Instant::now(),
             live_at: Instant::now(),
-            rename_playlist: None,
+            edit_details: None,
+            pending_edit_details: None,
             delete_playlist: None,
             search_tab: 0,
             panel_open: false,
@@ -1439,24 +1458,151 @@ impl TonApp {
     }
 
     fn go_now(&mut self, r: Route) {
+        self.pending_edit_details = None;
         if self.route != r {
             self.back.push(std::mem::replace(&mut self.route, r.clone()));
             self.fwd.clear();
             audio::disarm_clear();
         }
         if let Route::Open(uri) = &r {
-            let fetch = match self.pages.get(uri) {
-                Some(PageData::Loading) => false,
-                Some(PageData::Ready(_)) => self.mixes.revisit_due(uri),
-                _ => true,
-            };
-            if fetch {
-                self.pages.insert(uri.clone(), PageData::Loading);
-                self.bridge.send(Cmd::Open(uri.clone()));
+            match self.pages.get(uri) {
+                Some(PageData::Loading) => {}
+                Some(PageData::Ready(_)) if uri.starts_with("spotify:playlist:") => {
+                    // Keep the open page visible while metadata and tracks are resynced.
+                    self.bridge.send(Cmd::PlaylistRefresh(uri.clone()));
+                }
+                Some(PageData::Ready(_)) => {
+                    if self.mixes.revisit_due(uri) {
+                        self.pages.insert(uri.clone(), PageData::Loading);
+                        self.bridge.send(Cmd::Open(uri.clone()));
+                    }
+                }
+                _ => {
+                    self.pages.insert(uri.clone(), PageData::Loading);
+                    self.bridge.send(Cmd::Open(uri.clone()));
+                }
             }
         }
         if r == Route::Search {
             self.focus_search = true;
+        }
+    }
+
+    /// Keep a sidebar playlist card in step with refreshed metadata without reloading the library.
+    fn sync_sidebar_playlist(&mut self, uri: &str, name: &str, img: &str, custom_img: bool, editable: bool) {
+        let mut changed = false;
+        for c in &mut self.library {
+            if c.uri == uri && (c.custom_img != custom_img || c.editable != editable || (!name.is_empty() && c.name != name) || (!img.is_empty() && c.img != img)) {
+                if !name.is_empty() { c.name = name.to_string(); }
+                if !img.is_empty() { c.img = img.to_string(); }
+                c.custom_img = custom_img;
+                c.editable = editable;
+                changed = true;
+            }
+        }
+        if changed { self.cache_dirty = true; }
+    }
+
+    /// Merge freshly resynced playlist metadata and changed tracks into an open page.
+    fn apply_playlist_refresh(&mut self, uri: &str, r: Result<Collection, String>) {
+        match r {
+            Ok(meta) => {
+                if meta.source_account.is_empty() || meta.source_account != self.mixes.account {
+                    return;
+                }
+                if !meta.name.is_empty() {
+                    self.sync_sidebar_playlist(uri, &meta.name, &meta.img, meta.custom_img, meta.editable);
+                }
+                if self.pending_edit_details.as_deref() == Some(uri) {
+                    self.pending_edit_details = None;
+                    if self.edit_details.is_none() && meta.own && meta.editable {
+                        self.open_edit_details(uri, &meta);
+                    }
+                }
+                let img_ready = self.images.prepare(&meta.img);
+                let mut title = None;
+                let mut pending_img = None;
+                let mut clear_pending = false;
+                let mut tracks_changed = false;
+                if let Some(PageData::Ready(c)) = self.pages.get_mut(uri) {
+                    let mut changed = false;
+                    if c.img != meta.img {
+                        if img_ready {
+                            c.img = meta.img.clone();
+                            changed = true;
+                            clear_pending = true;
+                        } else {
+                            pending_img = Some(meta.img.clone());
+                        }
+                    } else {
+                        clear_pending = true;
+                    }
+                    if c.name != meta.name && !meta.name.is_empty() { c.name = meta.name.clone(); changed = true; }
+                    if c.sub != meta.sub && !meta.sub.is_empty() { c.sub = meta.sub.clone(); changed = true; }
+                    if c.desc != meta.desc { c.desc = meta.desc.clone(); changed = true; }
+                    if c.owner != meta.owner { c.owner = meta.owner.clone(); changed = true; }
+                    if c.own != meta.own { c.own = meta.own; changed = true; }
+                    if c.editable != meta.editable { c.editable = meta.editable; changed = true; }
+                    if c.custom_img != meta.custom_img { c.custom_img = meta.custom_img; changed = true; }
+                    if c.published != meta.published { c.published = meta.published; changed = true; }
+                    if meta.items_status.is_empty() {
+                        let old = crate::recommend::playlist_fingerprint(&c.tracks);
+                        let new = crate::recommend::playlist_fingerprint(&meta.tracks);
+                        if old != new || c.truncated != meta.truncated || c.partial != meta.partial || !c.items_status.is_empty() {
+                            c.tracks = meta.tracks.clone();
+                            c.truncated = meta.truncated;
+                            c.partial = meta.partial;
+                            c.items_status.clear();
+                            tracks_changed = true;
+                            changed = true;
+                        }
+                    }
+                    if changed { title = Some(c.name.clone()); }
+                }
+                if let Some(img) = pending_img {
+                    self.pending_playlist_images.insert(uri.to_string(), (img, Instant::now()));
+                } else if clear_pending {
+                    self.pending_playlist_images.remove(uri);
+                }
+                if let Some(name) = title {
+                    self.playlist_metadata_update(uri, &name);
+                }
+                if tracks_changed {
+                    self.request_recommendations(uri);
+                }
+            }
+            Err(e) => {
+                crate::logger::warn(&format!("playlist refresh failed ({uri}): {e}"));
+                if self.pending_edit_details.as_deref() == Some(uri) {
+                    self.pending_edit_details = None;
+                    self.notify(format!("Couldn't open playlist details: {e}"));
+                } else {
+                    self.notify(format!("Couldn't refresh the playlist: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Swap in a resynced cover once its image is ready; keep the old cover visible until then.
+    fn apply_pending_playlist_images(&mut self) {
+        if self.pending_playlist_images.is_empty() {
+            return;
+        }
+        let pending: Vec<(String, String, Instant)> = self
+            .pending_playlist_images
+            .iter()
+            .map(|(uri, (img, at))| (uri.clone(), img.clone(), *at))
+            .collect();
+        for (uri, img, at) in pending {
+            if self.images.prepare(&img) {
+                if let Some(PageData::Ready(c)) = self.pages.get_mut(&uri) {
+                    c.img = img;
+                }
+                self.pending_playlist_images.remove(&uri);
+            } else if at.elapsed() > Duration::from_secs(10) {
+                crate::logger::warn(&format!("cover refresh timed out ({uri})"));
+                self.pending_playlist_images.remove(&uri);
+            }
         }
     }
 
@@ -1533,6 +1679,103 @@ impl TonApp {
     fn edit(&mut self, op: &'static str, arg: serde_json::Value, done: impl Into<String>, reload: &[&str]) {
         let reload: Vec<String> = reload.iter().filter(|u| self.pages.contains_key(**u)).map(|u| u.to_string()).collect();
         self.bridge.send(Cmd::Edit { op, arg, done: done.into(), reload });
+    }
+
+    /// Pick an image for one of the person's own playlists, prepare it and upload it through
+    /// Spotify's own playlist endpoint. Refusals and invalid files stay a notice and change nothing.
+    fn change_playlist_image(&mut self, uri: &str) {
+        #[cfg(test)]
+        if self.offline_fixture {
+            self.notify(format!("Choose photo: {uri}"));
+            return;
+        }
+        if self.conn != Conn::Connected {
+            self.notify("Connect to Spotify before changing a playlist image.");
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let owner = self.hwnd;
+        #[cfg(not(target_os = "windows"))]
+        let owner = 0;
+        let Some(path) = crate::playlist_image::pick_image(owner) else { return };
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > crate::playlist_image::MAX_INPUT_BYTES {
+            self.notify("That image is too large to use as a playlist cover.");
+            return;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(b) if b.len() as u64 <= crate::playlist_image::MAX_INPUT_BYTES => b,
+            Ok(_) => {
+                self.notify("That image is too large to use as a playlist cover.");
+                return;
+            }
+            Err(_) => {
+                self.notify("Couldn't read that image file.");
+                return;
+            }
+        };
+        match crate::playlist_image::prepare(&bytes) {
+            Ok(jpeg) => {
+                let arg = crate::playlist_image::upload_arg(uri, &jpeg);
+                let reload = uri.to_string();
+                self.edit("uploadPlaylistImage", arg, "Playlist image updated", &[reload.as_str()]);
+            }
+            Err(e) => self.notify(format!("Couldn't use that image: {e}.")),
+        }
+    }
+
+    /// Open Edit details for a playlist that is already loaded in the page cache.
+    fn open_edit_details_from_page(&mut self, uri: &str) {
+        let Some(PageData::Ready(data)) = self.pages.get(uri) else { return };
+        let data = data.clone();
+        self.open_edit_details(uri, &data);
+    }
+
+    /// Open Edit details from a sidebar card; fetch fresh metadata when the page is not loaded.
+    fn open_edit_details_from_card(&mut self, uri: &str, card: &Card) {
+        if !uri.starts_with("spotify:playlist:") || !card.own || !card.editable { return; }
+        if let Some(PageData::Ready(data)) = self.pages.get(uri) {
+            if data.own && data.editable {
+                let data = data.clone();
+                self.open_edit_details(uri, &data);
+                return;
+            }
+        }
+        self.pending_edit_details = Some(uri.to_string());
+        self.bridge.send(Cmd::PlaylistRefresh(uri.to_string()));
+    }
+
+    /// Open the Edit details dialog with the playlist's current name, description and visibility.
+    fn open_edit_details(&mut self, uri: &str, data: &Collection) {
+        if !uri.starts_with("spotify:playlist:") || !data.own || !data.editable {
+            return;
+        }
+        self.pending_edit_details = None;
+        self.edit_details = Some(EditDetailsDraft {
+            uri: uri.to_string(),
+            name: data.name.clone(),
+            description: data.desc.clone(),
+            published: data.published,
+            original_name: data.name.clone(),
+            original_description: data.desc.clone(),
+            original_published: data.published,
+            img: data.img.clone(),
+            custom_img: data.custom_img,
+        });
+    }
+
+    /// Clear a custom cover on one of the person's own editable playlists and refresh the page
+    /// and sidebar thumbnail through the normal playlist resync.
+    fn remove_playlist_image(&mut self, uri: &str) {
+        #[cfg(test)]
+        if self.offline_fixture {
+            self.notify(format!("Remove photo: {uri}"));
+            return;
+        }
+        if self.conn != Conn::Connected {
+            self.notify("Connect to Spotify before changing a playlist image.");
+            return;
+        }
+        self.edit("removePlaylistImage", json!({"uri": uri}), "Playlist photo removed", &[]);
     }
 
     /// Save or remove an item from Your Library. The pill and the sidebar change at once, and
@@ -1800,6 +2043,11 @@ impl TonApp {
                 g.see(&c.name);
                 for t in &c.tracks {track(g,t);}
             }
+            Evt::PlaylistRefresh(_, Ok(c)) => {
+                g.see(&c.name);
+                g.see(&c.desc);
+                g.see(&c.owner);
+            }
             Evt::Page(_, Ok(c)) => {
                 g.see(&c.name);
                 g.see(&c.desc);
@@ -1872,6 +2120,8 @@ impl TonApp {
                         self.library.clear();
                         self.library_loaded=false;
                         self.pages.clear();
+                        self.pending_playlist_images.clear();
+                        self.pending_edit_details = None;
                         self.recs.clear();
                         self.mixes = Default::default();
                         self.engine_ready = false;
@@ -1889,6 +2139,8 @@ impl TonApp {
                     if changed {
                         // Never carry links, old track results or previous-account pages across logins.
                         if known {self.pages.clear();} else {self.pages.retain(|_,p|matches!(p,PageData::Loading));}
+                        self.pending_playlist_images.clear();
+                        self.pending_edit_details = None;
                         self.recs.clear();
                         self.library.clear();
                         self.library_loaded=false;
@@ -1911,6 +2163,8 @@ impl TonApp {
                         self.library.clear();
                         self.library_loaded=false;
                         self.pages.clear();
+                        self.pending_playlist_images.clear();
+                        self.pending_edit_details = None;
                         self.recs.clear();
                         self.library_toggle=None;
                         self.back.clear(); self.fwd.clear();
@@ -1986,6 +2240,7 @@ impl TonApp {
                         self.mixes.weekly.accept(ticket, &account, &uri, r, Instant::now());
                     }
                 }
+                Evt::PlaylistRefresh(uri, r) => self.apply_playlist_refresh(&uri, r),
                 Evt::Page(uri, r) => {
                     if let Err(e) = &r {
                         crate::logger::error(&format!("page load failed ({uri}): {e}"));
@@ -2000,6 +2255,9 @@ impl TonApp {
                                 c.name = self.library.iter().find(|x| x.uri == uri).map(|x|x.name.clone()).unwrap_or_default();
                             }
                             if uri.starts_with("spotify:playlist:") {self.playlist_metadata_update(&uri,&c.name);}
+                            if uri.starts_with("spotify:playlist:") && !c.name.is_empty() {
+                                self.sync_sidebar_playlist(&uri, &c.name, &c.img, c.custom_img, c.editable);
+                            }
                             let items_readable = c.items_status.is_empty();
                             if uri.starts_with("spotify:playlist:") {
                                 self.mixes.page_read(&uri, c.retry_seconds);
@@ -2123,6 +2381,7 @@ impl TonApp {
         // A matching live-state event already in the queue wins over the timeout.
         self.pump_shared_links(ctx);
         self.images.pump(ctx);
+        self.apply_pending_playlist_images();
         // Word moments that came back: put them on the lines when the song still plays.
         while let Ok((id, w)) = self.word_back.try_recv() {
             let now = self.state.uri.rsplit(':').next().unwrap_or("").to_string();
@@ -3052,8 +3311,8 @@ impl TonApp {
                     ui.close();
                 }
                 if c.own {
-                    if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
-                        self.rename_playlist = Some((c.uri.clone(), c.name.clone()));
+                    if c.editable && menu_action(ui, Icon::Edit, "Edit details", None, true).clicked() {
+                        self.open_edit_details_from_card(&c.uri, c);
                         ui.close();
                     }
                     if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
@@ -3615,6 +3874,7 @@ impl eframe::App for TonApp {
         let (gap, full_open) = self.workspace_panels(ui);
         self.resize_grips(&ctx, full);
         self.playlist_dialog(&ctx);
+        self.edit_details_dialog(&ctx);
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
         self.customize_dialog(&ctx);
@@ -4215,6 +4475,7 @@ impl TonApp {
             ui_font_path: None,
             recent_for: None,
             pages: HashMap::new(),
+            pending_playlist_images: HashMap::new(),
             recs: HashMap::new(),
             route: Route::Home,
             back: vec![],
@@ -4322,7 +4583,8 @@ impl TonApp {
             ext_stamp: None,
             ext_checked: Instant::now(),
             live_at: Instant::now(),
-            rename_playlist: None,
+            edit_details: None,
+            pending_edit_details: None,
             delete_playlist: None,
             search_tab: 0,
             panel_open: false,

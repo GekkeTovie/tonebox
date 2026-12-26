@@ -4,6 +4,7 @@ version = "0.2.1"
 edition = "2024"
 
 [dependencies]
+base64 = "0.23"
 dirs = "7.0.0"
 getrandom = "0.4.3"
 # Already part of egui's text stack: used to see which installed font has a character.
@@ -20,6 +21,7 @@ ureq = "3.6.0"
 # Windows: the main window handle, for native title-bar dragging and resizing.
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6.2"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_Controls_Dialogs"] }
 # Already used by egui. Open links via the registered browser, not a flashing console.
 webbrowser = "1"
 
