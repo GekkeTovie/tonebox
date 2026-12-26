@@ -166,6 +166,7 @@ impl TonApp {
         let card = self.c("main-elevated");
         let accent = self.c("button");
         let highlight = self.c("highlight");
+        let field_bg = self.c("main");
         let (img, custom_img) = match self.pages.get(&draft.uri) {
             Some(PageData::Ready(c)) => (c.img.clone(), c.custom_img),
             _ => (draft.img.clone(), draft.custom_img),
@@ -174,10 +175,13 @@ impl TonApp {
         let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
         let mut change_photo = false;
         let mut remove_photo = false;
+        let content_w = (ctx.content_rect().width() - 80.0).clamp(300.0, 640.0);
+        let narrow = content_w < 480.0;
+        let cover_w = if narrow { 140.0 } else { 190.0 };
         let modal = egui::Modal::new(egui::Id::unique("tonebox-edit-details"))
             .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
             .show(ctx, |ui| {
-                ui.set_width(640.0);
+                ui.set_width(content_w);
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Edit details").font(bold(20.0)).color(text));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -189,30 +193,24 @@ impl TonApp {
                 ui.add_space(12.0);
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(190.0);
-                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(190.0), Sense::hover());
+                        ui.set_width(cover_w);
+                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(cover_w), Sense::hover());
                         self.cov(ui.painter(), rect, &img, 6.0, false);
                         ui.add_space(8.0);
                         let w = ui.available_width();
-                        let change = egui::Button::new(egui::RichText::new("Change photo").font(bold(13.0)).color(text))
-                            .fill(highlight).corner_radius(16).min_size(vec2(w, 32.0));
-                        if ui.add(change).clicked() { change_photo = true; }
-                        if custom_img {
-                            let remove = egui::Button::new(egui::RichText::new("Remove photo").font(bold(13.0)).color(text))
-                                .fill(highlight).corner_radius(16).min_size(vec2(w, 32.0));
-                            if ui.add(remove).clicked() { remove_photo = true; }
-                        }
+                        if detail_action_button(ui, "Change photo", w, highlight, text) { change_photo = true; }
+                        if custom_img && detail_action_button(ui, "Remove photo", w, highlight, text) { remove_photo = true; }
                     });
-                    ui.add_space(16.0);
+                    ui.add_space(if narrow { 12.0 } else { 16.0 });
                     ui.vertical(|ui| {
                         let field_w = ui.available_width();
                         ui.label(egui::RichText::new("Name").font(bold(13.0)).color(sub));
                         ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("Playlist name")
-                            .font(regular(15.0)).desired_width(field_w));
+                            .font(regular(15.0)).desired_width(field_w).background_color(field_bg));
                         ui.add_space(10.0);
                         ui.label(egui::RichText::new("Description").font(bold(13.0)).color(sub));
                         ui.add(egui::TextEdit::multiline(&mut draft.description).hint_text("Add an optional description")
-                            .font(regular(15.0)).desired_rows(4).desired_width(field_w));
+                            .font(regular(15.0)).desired_rows(4).desired_width(field_w).background_color(field_bg));
                         ui.add_space(10.0);
                         ui.label(egui::RichText::new(format!("Visibility: {}", if draft.published { "Public" } else { "Private" }))
                             .font(regular(13.0)).color(sub));
@@ -344,6 +342,22 @@ impl TonApp {
 }
 
 /// The trimmed name for a new playlist, or None while the name is empty.
+/// Full-width dialog button with centered text, matching the rounded accent pills.
+fn detail_action_button(ui: &mut Ui, label: &str, width: f32, fill: Color32, fg: Color32) -> bool {
+    let galley = ui.painter().layout_no_wrap(label.to_string(), bold(13.0), fg);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() {
+        mix(fill, fg, 0.14)
+    } else if resp.hovered() {
+        mix(fill, fg, 0.08)
+    } else {
+        fill
+    };
+    ui.painter().rect_filled(rect, 16.0, fill);
+    ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+    resp.clicked()
+}
+
 /// Build one edit command for the fields that differ from the values the dialog opened with.
 fn edit_details_edit(draft: &EditDetailsDraft) -> Option<(&'static str, serde_json::Value, String)> {
     let name = draft.name.trim();

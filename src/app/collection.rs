@@ -1380,6 +1380,37 @@ mod tests {
     }
 
     #[test]
+    fn edit_details_dialog_fits_a_narrow_window() {
+        use crate::bridge::Bridge;
+        use egui::{Pos2, RawInput};
+        const URI: &str = "spotify:playlist:narrow";
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.mixes.identify("synthetic-account");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx, rx: evt_rx };
+        let page = Collection { ctx: URI.into(), name: "Narrow playlist".into(), desc: "Fits".into(), own: true, editable: true, custom_img: true, published: true, ..Default::default() };
+        app.pages.insert(URI.into(), PageData::Ready(page.clone()));
+        app.open_edit_details(URI, &page);
+        let mut now = 0.;
+        let mut frame = |app: &mut TonApp| -> Vec<(String, Pos2)> {
+            now += 0.1;
+            let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 700.0))), ..Default::default() }, |_ui| app.edit_details_dialog(&ctx));
+            let mut labels = Vec::new();
+            for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+            labels
+        };
+        frame(&mut app);
+        let labels = frame(&mut app);
+        for want in ["Edit details", "Change photo", "Remove photo", "Save", "Cancel"] {
+            let (_, pos) = labels.iter().find(|(t, _)| t == want).unwrap_or_else(|| panic!("missing {want:?} in narrow dialog: {labels:?}"));
+            assert!(pos.x >= 0.0 && pos.x < 420.0, "{want} outside narrow window: {pos:?}");
+        }
+        assert!(app.edit_details.is_some(), "narrow layout keeps the draft");
+    }
+
+    #[test]
     fn sidebar_playlist_menu_offers_edit_details_only_for_own_editable_playlists() {
         use crate::bridge::Bridge;
         use egui::{Pos2, RawInput};
