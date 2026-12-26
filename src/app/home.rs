@@ -41,7 +41,7 @@ impl TonApp {
             let chip = self.home_chip;
             let mut quick: Vec<Card> = Vec::new();
             if home_kind_visible("collection", chip) {
-                quick.push(Card { kind: "collection".into(), uri: "spotify:collection:tracks".into(), name: "Liked Songs".into(), sub: String::new(), img: String::new(), pinned: true, edit: true, own: true });
+                quick.push(Card { kind: "collection".into(), uri: "spotify:collection:tracks".into(), name: "Liked Songs".into(), sub: String::new(), img: String::new(), pinned: true, edit: true, own: true, editable: false, custom_img: false });
             }
             quick.extend(self.library.iter().filter(|c| c.kind != "folder" && home_kind_visible(&c.kind, chip)).take(7).cloned());
             if quick.is_empty() {

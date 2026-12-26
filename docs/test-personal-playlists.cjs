@@ -166,7 +166,7 @@ test("opening a playlist asks Spotify to resync before reading fresh metadata",a
    getContents:async()=>{order.push("contents");return{items:[]};},
  }};
  const r=await fixture(p).playlist(uri(1),1000,true);
- assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(r.name,"Fresh title");assert.equal(r.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");assert.equal(r.desc,"Fresh desc");assert.equal(r.own,true);assert.equal(r.editable,true);
+ assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(r.name,"Fresh title");assert.equal(r.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");assert.equal(r.desc,"Fresh desc");assert.equal(r.own,true);assert.equal(r.editable,true);assert.equal(r.custom_img,true);
 });
 test("playlist refresh resyncs and reads tracks even when the count is unchanged",async()=>{
  let contents=0;let editable=true;const order=[];const p={username:"a",PlaylistAPI:{
@@ -176,7 +176,7 @@ test("playlist refresh resyncs and reads tracks even when the count is unchanged
  }};
  const api=fixture(p);
  const fresh=await api.playlistRefresh(uri(1));
- assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(contents,1);assert.equal(fresh.tracks.length,3);assert.equal(fresh.tracks[2].name,"Three");assert.equal(fresh.own,true);assert.equal(fresh.editable,true);assert.equal(fresh.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");
+ assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(contents,1);assert.equal(fresh.tracks.length,3);assert.equal(fresh.tracks[2].name,"Three");assert.equal(fresh.own,true);assert.equal(fresh.editable,true);assert.equal(fresh.custom_img,true);assert.equal(fresh.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");
  editable=false;
  const restricted=await api.playlistRefresh(uri(1));
  assert.equal(restricted.own,true);assert.equal(restricted.editable,false);assert.equal(contents,2);

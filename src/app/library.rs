@@ -48,7 +48,7 @@ fn library_rows(library: &[Card], filter: Option<&str>, query: &str, sort: &str,
     let q = query.trim().to_lowercase();
     let mut rows: Vec<Card> = Vec::new();
     if filter.is_none() || filter == Some("playlist") {
-        rows.push(Card { kind: "collection".into(), uri: LIKED.into(), name: "Liked Songs".into(), sub: "Playlist".into(), img: String::new(), pinned: true, edit: true, own: true });
+        rows.push(Card { kind: "collection".into(), uri: LIKED.into(), name: "Liked Songs".into(), sub: "Playlist".into(), img: String::new(), pinned: true, edit: true, own: true, editable: false, custom_img: false });
     }
     rows.extend(library.iter().filter(|c| filter.is_none_or(|f| c.kind == f)).cloned());
     rows.retain(|c| q.is_empty() || c.name.to_lowercase().contains(&q) || c.sub.to_lowercase().contains(&q));
@@ -139,6 +139,10 @@ impl TonApp {
             ui.separator();
             if menu_action(ui, Icon::Image, "Change image", None, true).clicked() {
                 self.change_playlist_image(uri);
+                ui.close();
+            }
+            if c.editable && c.custom_img && menu_action(ui, Icon::Close, "Remove photo", None, true).clicked() {
+                self.remove_playlist_image(uri);
                 ui.close();
             }
             if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {

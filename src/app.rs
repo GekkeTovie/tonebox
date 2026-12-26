@@ -1471,12 +1471,29 @@ impl TonApp {
         }
     }
 
+    /// Keep a sidebar playlist card in step with refreshed cover metadata without reloading the library.
+    fn sync_sidebar_playlist(&mut self, uri: &str, img: &str, custom_img: bool, editable: bool) {
+        let mut changed = false;
+        for c in &mut self.library {
+            if c.uri == uri && (c.custom_img != custom_img || c.editable != editable || (!img.is_empty() && c.img != img)) {
+                if !img.is_empty() { c.img = img.to_string(); }
+                c.custom_img = custom_img;
+                c.editable = editable;
+                changed = true;
+            }
+        }
+        if changed { self.cache_dirty = true; }
+    }
+
     /// Merge freshly resynced playlist metadata and changed tracks into an open page.
     fn apply_playlist_refresh(&mut self, uri: &str, r: Result<Collection, String>) {
         match r {
             Ok(meta) => {
                 if meta.source_account.is_empty() || meta.source_account != self.mixes.account {
                     return;
+                }
+                if !meta.name.is_empty() {
+                    self.sync_sidebar_playlist(uri, &meta.img, meta.custom_img, meta.editable);
                 }
                 let img_ready = self.images.prepare(&meta.img);
                 let mut title = None;
@@ -1502,6 +1519,7 @@ impl TonApp {
                     if c.owner != meta.owner { c.owner = meta.owner.clone(); changed = true; }
                     if c.own != meta.own { c.own = meta.own; changed = true; }
                     if c.editable != meta.editable { c.editable = meta.editable; changed = true; }
+                    if c.custom_img != meta.custom_img { c.custom_img = meta.custom_img; changed = true; }
                     if meta.items_status.is_empty() {
                         let old = crate::recommend::playlist_fingerprint(&c.tracks);
                         let new = crate::recommend::playlist_fingerprint(&meta.tracks);
@@ -1528,7 +1546,10 @@ impl TonApp {
                     self.request_recommendations(uri);
                 }
             }
-            Err(e) => crate::logger::warn(&format!("playlist refresh failed ({uri}): {e}")),
+            Err(e) => {
+                crate::logger::warn(&format!("playlist refresh failed ({uri}): {e}"));
+                self.notify(format!("Couldn't refresh the playlist: {e}"));
+            }
         }
     }
 
@@ -1670,6 +1691,21 @@ impl TonApp {
             }
             Err(e) => self.notify(format!("Couldn't use that image: {e}.")),
         }
+    }
+
+    /// Clear a custom cover on one of the person's own editable playlists and refresh the page
+    /// and sidebar thumbnail through the normal playlist resync.
+    fn remove_playlist_image(&mut self, uri: &str) {
+        #[cfg(test)]
+        if self.offline_fixture {
+            self.notify(format!("Remove photo: {uri}"));
+            return;
+        }
+        if self.conn != Conn::Connected {
+            self.notify("Connect to Spotify before changing a playlist image.");
+            return;
+        }
+        self.edit("removePlaylistImage", json!({"uri": uri}), "Playlist photo removed", &[]);
     }
 
     /// Save or remove an item from Your Library. The pill and the sidebar change at once, and
@@ -2146,6 +2182,9 @@ impl TonApp {
                                 c.name = self.library.iter().find(|x| x.uri == uri).map(|x|x.name.clone()).unwrap_or_default();
                             }
                             if uri.starts_with("spotify:playlist:") {self.playlist_metadata_update(&uri,&c.name);}
+                            if uri.starts_with("spotify:playlist:") && !c.name.is_empty() {
+                                self.sync_sidebar_playlist(&uri, &c.img, c.custom_img, c.editable);
+                            }
                             let items_readable = c.items_status.is_empty();
                             if uri.starts_with("spotify:playlist:") {
                                 self.mixes.page_read(&uri, c.retry_seconds);

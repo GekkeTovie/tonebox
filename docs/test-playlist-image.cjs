@@ -102,3 +102,47 @@ test('invalid input and a missing Spotify image API are refused without network 
   const old=fixture({PlaylistAPI:{getMetadata:async()=>({isOwnedBySelf:true}),updateDetails:async()=>{}}});
   await assert.rejects(old.cmd('uploadPlaylistImage',{uri,image:jpeg.toString('base64')}),/this Spotify version cannot change playlist images/);
 });
+test('removing an own playlist photo clears the picture through updateDetails',async()=>{
+  const calls=[];
+  const api=fixture({PlaylistAPI:{
+    getMetadata:async u=>{calls.push(['meta',u]);return {isOwnedBySelf:true,canEditMetadata:true,images:[{url:'spotify:image:custom'}]};},
+    uploadImage:async()=>{calls.push(['upload']);return 'must-not-run';},
+    updateDetails:async(u,details)=>{calls.push(['update',u,details]);},
+  }});
+  assert.equal(await api.cmd('removePlaylistImage',{uri}),'removed');
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)),[
+    ['meta',uri],
+    ['update',uri,{imageUploadToken:null}],
+  ]);
+});
+test('playlist photo removal checks ownership and maps Spotify refusals',async()=>{
+  for (const meta of [
+    {isOwnedBySelf:false,owner:{username:'someone-else'}},
+    {isOwnedBySelf:true,canEditMetadata:false},
+  ]) {
+    let updated=0;
+    const api=fixture({PlaylistAPI:{
+      getMetadata:async()=>meta,
+      updateDetails:async()=>{updated++;},
+    }});
+    await assert.rejects(api.cmd('removePlaylistImage',{uri}),/you can only change the image of a playlist you own/);
+    assert.equal(updated,0);
+  }
+  const limited=fixture({PlaylistAPI:{
+    getMetadata:async()=>({isOwnedBySelf:true,canEditMetadata:true}),
+    updateDetails:async()=>{throw {status:429};},
+  }});
+  await assert.rejects(limited.cmd('removePlaylistImage',{uri}),/rate-limiting changes; try again later/);
+  const refused=fixture({PlaylistAPI:{
+    getMetadata:async()=>({isOwnedBySelf:true,canEditMetadata:true}),
+    updateDetails:async()=>{throw {status:403};},
+  }});
+  await assert.rejects(refused.cmd('removePlaylistImage',{uri}),/Spotify did not allow this change/);
+  let called=0;
+  const old=fixture({PlaylistAPI:{getMetadata:async()=>{called++;return {isOwnedBySelf:true};}}});
+  await assert.rejects(old.cmd('removePlaylistImage',{uri}),/this Spotify version cannot change playlist images/);
+  assert.equal(called,0);
+  const bad=fixture({PlaylistAPI:{getMetadata:async()=>{called++;return {isOwnedBySelf:true};},updateDetails:async()=>{called++;}}});
+  await assert.rejects(bad.cmd('removePlaylistImage',{uri:'spotify:album:a'}),/not a playlist/);
+  assert.equal(called,0);
+});
