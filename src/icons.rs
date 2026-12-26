@@ -34,6 +34,8 @@ pub enum Icon {
     Link,
     Duplicate,
     Edit,
+    /// A framed landscape: choose a playlist image.
+    Image,
     Trash,
     Artist,
     Album,
@@ -232,6 +234,12 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         }
         Icon::Edit => {
             p.add(Shape::line(pts(r,&[(0.17,0.84),(0.25,0.59),(0.68,0.16),(0.85,0.32),(0.42,0.75),(0.17,0.84)]),s));
+        }
+        Icon::Image => {
+            let frame = Rect::from_min_max(r.lerp_inside(vec2(0.13, 0.19)), r.lerp_inside(vec2(0.87, 0.81)));
+            p.rect_stroke(frame, w * 0.05, s, eframe::egui::StrokeKind::Middle);
+            p.circle_filled(r.lerp_inside(vec2(0.34, 0.38)), w * 0.07, color);
+            p.add(Shape::line(pts(r, &[(0.2, 0.71), (0.4, 0.52), (0.55, 0.64), (0.68, 0.49), (0.8, 0.65)]), s));
         }
         Icon::Trash => {
             p.add(Shape::line(pts(r,&[(0.18,0.30),(0.82,0.30)]),s));

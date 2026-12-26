@@ -40,6 +40,10 @@ impl TonApp {
                 ui.close();
             }
             if own {
+                if menu_action(ui, Icon::Image, "Change image", None, true).clicked() {
+                    self.change_playlist_image(uri);
+                    ui.close();
+                }
                 if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
                     self.rename_playlist = Some((uri.into(), name.into()));
                     ui.close();

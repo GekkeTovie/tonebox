@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 22;
+pub const HELPER_VERSION: u32 = 23;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -779,6 +779,8 @@ impl Worker {
                         if op == "libAdd" || op == "libRemove" {
                             self.emit(Evt::LibraryEditFailed(op == "libAdd", arg.as_str().unwrap_or("").to_string()));
                             self.emit(Evt::Notice(format!("Spotify refused: {e}. Your Library is unchanged.")));
+                        } else if op == "uploadPlaylistImage" {
+                            self.emit(Evt::Notice(format!("Couldn't change the playlist image: {e}")));
                         } else {
                             self.emit(Evt::Notice(format!("Spotify refused: {e}")));
                         }

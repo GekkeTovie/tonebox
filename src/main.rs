@@ -15,6 +15,7 @@ mod fullscreen;
 mod icons;
 mod images;
 mod logger;
+mod playlist_image;
 mod lyrics;
 mod lyrics_view;
 mod mini;

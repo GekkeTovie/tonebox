@@ -137,6 +137,10 @@ impl TonApp {
         }
         if c.kind == "playlist" && c.own {
             ui.separator();
+            if menu_action(ui, Icon::Image, "Change image", None, true).clicked() {
+                self.change_playlist_image(uri);
+                ui.close();
+            }
             if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
                 self.rename_playlist = Some((uri.clone(), c.name.clone()));
                 ui.close();

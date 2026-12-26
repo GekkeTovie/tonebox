@@ -1535,6 +1535,43 @@ impl TonApp {
         self.bridge.send(Cmd::Edit { op, arg, done: done.into(), reload });
     }
 
+    /// Pick an image for one of the person's own playlists, prepare it and upload it through
+    /// Spotify's own playlist endpoint. Refusals and invalid files stay a notice and change nothing.
+    fn change_playlist_image(&mut self, uri: &str) {
+        if self.conn != Conn::Connected {
+            self.notify("Connect to Spotify before changing a playlist image.");
+            return;
+        }
+        #[cfg(target_os = "windows")]
+        let owner = self.hwnd;
+        #[cfg(not(target_os = "windows"))]
+        let owner = 0;
+        let Some(path) = crate::playlist_image::pick_image(owner) else { return };
+        if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0) > crate::playlist_image::MAX_INPUT_BYTES {
+            self.notify("That image is too large to use as a playlist cover.");
+            return;
+        }
+        let bytes = match std::fs::read(&path) {
+            Ok(b) if b.len() as u64 <= crate::playlist_image::MAX_INPUT_BYTES => b,
+            Ok(_) => {
+                self.notify("That image is too large to use as a playlist cover.");
+                return;
+            }
+            Err(_) => {
+                self.notify("Couldn't read that image file.");
+                return;
+            }
+        };
+        match crate::playlist_image::prepare(&bytes) {
+            Ok(jpeg) => {
+                let arg = crate::playlist_image::upload_arg(uri, &jpeg);
+                let reload = uri.to_string();
+                self.edit("uploadPlaylistImage", arg, "Playlist image updated", &[reload.as_str()]);
+            }
+            Err(e) => self.notify(format!("Couldn't use that image: {e}.")),
+        }
+    }
+
     /// Save or remove an item from Your Library. The pill and the sidebar change at once, and
     /// roll back when Spotify refuses the write. Only membership changes; a playlist and its
     /// songs stay in Spotify, so removing an own playlist can be undone by saving it again.
