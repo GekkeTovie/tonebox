@@ -492,6 +492,19 @@ impl FrameProbe {
     }
 }
 
+#[derive(Clone, Debug)]
+pub(super) struct EditDetailsDraft {
+    pub uri: String,
+    pub name: String,
+    pub description: String,
+    pub published: bool,
+    pub original_name: String,
+    pub original_description: String,
+    pub original_published: bool,
+    pub img: String,
+    pub custom_img: bool,
+}
+
 pub struct TonApp {
     #[cfg(test)]
     offline_fixture: bool,
@@ -729,6 +742,8 @@ pub struct TonApp {
     live_at: Instant,
     /// A playlist rename the person asked for: (uri, the name it has now).
     rename_playlist: Option<(String, String)>,
+    /// The Edit details dialog for an own playlist, with the draft fields.
+    edit_details: Option<EditDetailsDraft>,
     /// A playlist delete the person asked for: (uri, name).
     delete_playlist: Option<(String, String)>,
     /// Search results shown: 0 All, 1 Songs, 2 Albums, 3 Artists, 4 Playlists.
@@ -949,6 +964,7 @@ impl TonApp {
             ext_checked: Instant::now(),
             live_at: Instant::now(),
             rename_playlist: None,
+            edit_details: None,
             delete_playlist: None,
             search_tab: 0,
             panel_open: false,
@@ -1471,11 +1487,12 @@ impl TonApp {
         }
     }
 
-    /// Keep a sidebar playlist card in step with refreshed cover metadata without reloading the library.
-    fn sync_sidebar_playlist(&mut self, uri: &str, img: &str, custom_img: bool, editable: bool) {
+    /// Keep a sidebar playlist card in step with refreshed metadata without reloading the library.
+    fn sync_sidebar_playlist(&mut self, uri: &str, name: &str, img: &str, custom_img: bool, editable: bool) {
         let mut changed = false;
         for c in &mut self.library {
-            if c.uri == uri && (c.custom_img != custom_img || c.editable != editable || (!img.is_empty() && c.img != img)) {
+            if c.uri == uri && (c.custom_img != custom_img || c.editable != editable || (!name.is_empty() && c.name != name) || (!img.is_empty() && c.img != img)) {
+                if !name.is_empty() { c.name = name.to_string(); }
                 if !img.is_empty() { c.img = img.to_string(); }
                 c.custom_img = custom_img;
                 c.editable = editable;
@@ -1493,7 +1510,7 @@ impl TonApp {
                     return;
                 }
                 if !meta.name.is_empty() {
-                    self.sync_sidebar_playlist(uri, &meta.img, meta.custom_img, meta.editable);
+                    self.sync_sidebar_playlist(uri, &meta.name, &meta.img, meta.custom_img, meta.editable);
                 }
                 let img_ready = self.images.prepare(&meta.img);
                 let mut title = None;
@@ -1520,6 +1537,7 @@ impl TonApp {
                     if c.own != meta.own { c.own = meta.own; changed = true; }
                     if c.editable != meta.editable { c.editable = meta.editable; changed = true; }
                     if c.custom_img != meta.custom_img { c.custom_img = meta.custom_img; changed = true; }
+                    if c.published != meta.published { c.published = meta.published; changed = true; }
                     if meta.items_status.is_empty() {
                         let old = crate::recommend::playlist_fingerprint(&c.tracks);
                         let new = crate::recommend::playlist_fingerprint(&meta.tracks);
@@ -1691,6 +1709,24 @@ impl TonApp {
             }
             Err(e) => self.notify(format!("Couldn't use that image: {e}.")),
         }
+    }
+
+    /// Open the Edit details dialog with the playlist's current name, description and visibility.
+    fn open_edit_details(&mut self, uri: &str, data: &Collection) {
+        if !uri.starts_with("spotify:playlist:") || !data.own || !data.editable {
+            return;
+        }
+        self.edit_details = Some(EditDetailsDraft {
+            uri: uri.to_string(),
+            name: data.name.clone(),
+            description: data.desc.clone(),
+            published: data.published,
+            original_name: data.name.clone(),
+            original_description: data.desc.clone(),
+            original_published: data.published,
+            img: data.img.clone(),
+            custom_img: data.custom_img,
+        });
     }
 
     /// Clear a custom cover on one of the person's own editable playlists and refresh the page
@@ -2183,7 +2219,7 @@ impl TonApp {
                             }
                             if uri.starts_with("spotify:playlist:") {self.playlist_metadata_update(&uri,&c.name);}
                             if uri.starts_with("spotify:playlist:") && !c.name.is_empty() {
-                                self.sync_sidebar_playlist(&uri, &c.img, c.custom_img, c.editable);
+                                self.sync_sidebar_playlist(&uri, &c.name, &c.img, c.custom_img, c.editable);
                             }
                             let items_readable = c.items_status.is_empty();
                             if uri.starts_with("spotify:playlist:") {
@@ -3801,6 +3837,7 @@ impl eframe::App for TonApp {
         let (gap, full_open) = self.workspace_panels(ui);
         self.resize_grips(&ctx, full);
         self.playlist_dialog(&ctx);
+        self.edit_details_dialog(&ctx);
         self.dup_dialog(&ctx);
         self.update_dialog(&ctx);
         self.customize_dialog(&ctx);
@@ -4510,6 +4547,7 @@ impl TonApp {
             ext_checked: Instant::now(),
             live_at: Instant::now(),
             rename_playlist: None,
+            edit_details: None,
             delete_playlist: None,
             search_tab: 0,
             panel_open: false,

@@ -222,7 +222,7 @@ impl TonApp {
             if ui.link("Change source").clicked() {
                 self.mixes.weekly_setup = true;
             }
-            self.playlist_more(ui, &uri, &list_name, None, false);
+            self.playlist_more(ui, &uri, &list_name, None);
             let now = Instant::now();
             let can_refresh = match &self.mixes.weekly {
                 WeeklyView::Ready(_, at) => {
@@ -247,7 +247,7 @@ impl TonApp {
                 let truncated = c.truncated;
                 let partial = c.partial;
                 let tracks = c.tracks.clone();
-                title.context_menu(|ui| self.playlist_header_menu(ui, &uri, &list_name, None, false));
+                title.context_menu(|ui| self.playlist_header_menu(ui, &uri, &list_name, None));
                 if truncated {
                     ui.label("Showing up to the first 100 items returned by Spotify.");
                 }

@@ -4,7 +4,7 @@ impl TonApp {
     // The title/cover's secondary click and the keyboard/touch-friendly ellipsis are two
     // entrances to precisely the same menu. A restricted / weekly page gets link and local
     // pin actions only; never offer an edit that assumes writable or even readable tracks.
-    pub(super) fn playlist_header_menu(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>, custom_image: bool) {
+    pub(super) fn playlist_header_menu(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>) {
         ui.set_min_width(202.);
         let Some(canonical) = made_for_you::playlist_uri(uri) else { return };
         let url = format!("https://open.spotify.com/playlist/{}", &canonical["spotify:playlist:".len()..]);
@@ -40,14 +40,6 @@ impl TonApp {
                 ui.close();
             }
             if own {
-                if menu_action(ui, Icon::Image, "Change image", None, true).clicked() {
-                    self.change_playlist_image(uri);
-                    ui.close();
-                }
-                if custom_image && menu_action(ui, Icon::Close, "Remove photo", None, true).clicked() {
-                    self.remove_playlist_image(uri);
-                    ui.close();
-                }
                 if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
                     self.rename_playlist = Some((uri.into(), name.into()));
                     ui.close();
@@ -60,9 +52,9 @@ impl TonApp {
         }
     }
 
-    pub(super) fn playlist_more(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>, custom_image: bool) {
+    pub(super) fn playlist_more(&mut self, ui: &mut Ui, uri: &str, name: &str, owner: Option<bool>) {
         ui.menu_button(egui::RichText::new("•••").font(bold(15.)).color(self.c("subtext")), |ui| {
-            self.playlist_header_menu(ui, uri, name, owner, custom_image);
+            self.playlist_header_menu(ui, uri, name, owner);
         }).response.on_hover_text("More playlist options");
     }
 
@@ -114,7 +106,7 @@ impl TonApp {
                     } else { &data.name };
                     let name = name.to_string();
                     ui.add(egui::Label::new(egui::RichText::new(&name).heading()).sense(Sense::click()))
-                        .context_menu(|ui| self.playlist_header_menu(ui, uri, &name, None, false));
+                        .context_menu(|ui| self.playlist_header_menu(ui, uri, &name, None));
                     if !data.owner.is_empty() { ui.label(&data.owner); }
                     ui.label(match data.items_status.as_str() {
                         "limited" => "Spotify is rate-limiting requests. Try again later.",
@@ -122,7 +114,7 @@ impl TonApp {
                         _ => "The track list couldn't be loaded from Spotify.",
                     });
                     made_for_you::spotify_link(ui, uri);
-                    self.playlist_more(ui, uri, &name, None, false);
+                    self.playlist_more(ui, uri, &name, None);
                     if data.items_status != "unavailable" && self.conn == Conn::Connected
                         && self.mixes.can_retry_page(uri)
                         && ui.button("Retry track list").clicked() {
@@ -194,15 +186,15 @@ impl TonApp {
             }
             }).response;
             if own_playlist && data.editable && let Some(img) = cover_rect {
-                match cover_photo_action(ui, uri, img, data.custom_img) {
-                    CoverPhotoAction::Choose => self.change_playlist_image(uri),
-                    CoverPhotoAction::Remove => self.remove_playlist_image(uri),
-                    CoverPhotoAction::None => {}
+                let cover_open = ui.interact(img, ui.scope_id().with(("playlist-cover-edit", uri)), Sense::click());
+                if cover_choose_button(ui, uri, img) {
+                    self.change_playlist_image(uri);
+                } else if cover_open.clicked() {
+                    self.open_edit_details(uri, &data);
                 }
             }
             if uri.starts_with("spotify:playlist:") {
-                let custom_image = own_playlist && data.editable && data.custom_img;
-                header.context_menu(|ui| self.playlist_header_menu(ui, uri, &data.name, Some(own_playlist), custom_image));
+                header.context_menu(|ui| self.playlist_header_menu(ui, uri, &data.name, Some(own_playlist)));
             }
             // Action bar.
             ui.add_space(12.0);
@@ -276,7 +268,7 @@ impl TonApp {
                 }
                 // A playlist's own menu: copy it, duplicate it, or rename or delete it when it is yours.
                 if uri.starts_with("spotify:playlist:") {
-                    self.playlist_more(ui, uri, &data.name, Some(own_playlist), own_playlist && data.editable && data.custom_img);
+                    self.playlist_more(ui, uri, &data.name, Some(own_playlist));
                 }
                 // Album and artist pages get their own menu: share the page, or jump from an
                 // album to the artist of its first track.
@@ -830,37 +822,26 @@ fn collection_save_action(own_playlist: bool, saved: bool) -> Option<bool> {
 }
 
 /// A quiet pill that shows state and takes no clicks (an own playlist's "Saved").
-#[derive(PartialEq)]
-enum CoverPhotoAction { None, Choose, Remove }
-
-fn cover_action_button(ui: &mut Ui, p: &egui::Painter, uri: &str, img: Rect, label: &str, icon: Icon, key: &str, center_y: f32) -> bool {
-    let galley = p.layout_no_wrap(label.into(), bold(13.0), Color32::WHITE);
+/// Hover overlay on an editable own playlist cover. Returns true when Choose photo is clicked.
+fn cover_choose_button(ui: &mut Ui, uri: &str, img: Rect) -> bool {
+    if !ui.rect_contains_pointer(img) { return false; }
+    let p = ui.painter().clone();
+    p.rect_filled(img, 6.0, Color32::from_black_alpha(150));
+    let galley = p.layout_no_wrap("Choose photo".into(), bold(13.0), Color32::WHITE);
     let icon_size: f32 = 16.0;
     let gap: f32 = 8.0;
     let content_w = icon_size + gap + galley.size().x;
     let btn_size = vec2((content_w + 28.0).min((img.width() - 16.0).max(60.0)), 38.0);
-    let btn = Rect::from_center_size(pos2(img.center().x, center_y), btn_size);
-    let resp = ui.interact(btn, ui.scope_id().with(("playlist-cover", key, uri)), Sense::click())
+    let btn = Rect::from_center_size(img.center(), btn_size);
+    let resp = ui.interact(btn, ui.scope_id().with(("playlist-cover-choose", uri)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let fill = if resp.hovered() { Color32::from_white_alpha(58) } else { Color32::from_white_alpha(36) };
     p.rect_filled(btn, 19.0, fill);
     p.rect_stroke(btn, 19.0, Stroke::new(1.0, Color32::from_white_alpha(135)), egui::StrokeKind::Inside);
     let left = btn.center().x - content_w / 2.0;
-    icons::paint(p, Rect::from_min_size(pos2(left, btn.center().y - icon_size / 2.0), Vec2::splat(icon_size)), icon, Color32::WHITE);
+    icons::paint(&p, Rect::from_min_size(pos2(left, btn.center().y - icon_size / 2.0), Vec2::splat(icon_size)), Icon::Image, Color32::WHITE);
     p.galley(pos2(left + icon_size + gap, btn.center().y - galley.size().y / 2.0), galley, Color32::WHITE);
     resp.clicked()
-}
-
-/// Hover overlay on an editable own playlist cover. A custom photo also gets Remove photo.
-fn cover_photo_action(ui: &mut Ui, uri: &str, img: Rect, has_custom: bool) -> CoverPhotoAction {
-    if !ui.rect_contains_pointer(img) { return CoverPhotoAction::None; }
-    let p = ui.painter().clone();
-    p.rect_filled(img, 6.0, Color32::from_black_alpha(150));
-    let cy = img.center().y;
-    let choose_y = if has_custom { cy - 23.0 } else { cy };
-    let choose = cover_action_button(ui, &p, uri, img, "Choose photo", Icon::Image, "choose", choose_y);
-    let remove = has_custom && cover_action_button(ui, &p, uri, img, "Remove photo", Icon::Close, "remove", cy + 23.0);
-    if choose { CoverPhotoAction::Choose } else if remove { CoverPhotoAction::Remove } else { CoverPhotoAction::None }
 }
 
 fn status_pill(ui: &mut Ui, label: &str, fill: Color32, fg: Color32, outline: Option<Color32>) -> egui::Response {
@@ -1218,8 +1199,7 @@ mod tests {
                 assert!(visible(&menu,s), "entry={secondary}, missing {s}: {menu:?}");
             }
             assert_eq!(visible(&menu,"Rename"),own); assert_eq!(visible(&menu,"Delete"),own);
-            assert_eq!(visible(&menu,"Change image"),own);
-            assert_eq!(visible(&menu,"Remove photo"),custom, "custom image needs Remove photo only for editable own playlists");
+            assert!(!visible(&menu,"Change image") && !visible(&menu,"Remove photo"), "image actions live in the Edit details dialog");
             let pin = pos(&menu, "Pin in Your Library");
             frame(&mut app, vec![Event::PointerMoved(pin)]);
             for pressed in [true,false] { frame(&mut app, vec![Event::PointerButton{pos:pin,button:PointerButton::Primary,pressed,modifiers:Default::default()}]); }
@@ -1271,18 +1251,156 @@ mod tests {
             let shown = labels.iter().any(|l| l == "Choose photo");
             let shown_remove = labels.iter().any(|l| l == "Remove photo");
             assert_eq!(shown, expected, "{uri} own={own} editable={editable}: {labels:?}");
-            assert_eq!(shown_remove, expected && custom, "Remove photo only on editable own playlists with a custom cover");
+            assert!(!shown_remove, "Remove photo moved to the Edit details dialog");
             if expected {
-                let click_pos = if custom { Pos2::new(140.0, 163.0) } else { pos };
-                frame(vec![Event::PointerMoved(click_pos)], &mut app);
-                let press = Event::PointerButton { pos: click_pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
-                let release = Event::PointerButton { pos: click_pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+                frame(vec![Event::PointerMoved(pos)], &mut app);
+                let press = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+                let release = Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
                 frame(vec![press], &mut app);
                 frame(vec![release], &mut app);
-                let expected_notice = if custom { "Remove photo" } else { "Choose photo" };
-                assert!(app.notice.as_ref().is_some_and(|(m, _)| m.contains(expected_notice) && m.contains(uri)), "clicking {expected_notice} must start the image flow");
+                assert!(app.notice.as_ref().is_some_and(|(m, _)| m.contains("Choose photo") && m.contains(uri)), "clicking Choose photo must start the image flow");
+                // Clicking the cover outside the hover button opens Edit details; other playlists stay closed.
+                let corner = Pos2::new(50.0, 50.0);
+                frame(vec![Event::PointerMoved(corner)], &mut app);
+                let press = Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+                let release = Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+                frame(vec![press], &mut app);
+                frame(vec![release], &mut app);
+                let draft = app.edit_details.as_ref().expect("cover click must open Edit details");
+                assert_eq!(draft.uri, uri);
+                assert_eq!(draft.name, "Synthetic header");
+                assert!(!draft.published, "private playlists start with Make public");
+            } else {
+                let corner = Pos2::new(50.0, 50.0);
+                frame(vec![Event::PointerMoved(corner)], &mut app);
+                let press = Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE };
+                let release = Event::PointerButton { pos: corner, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE };
+                frame(vec![press], &mut app);
+                frame(vec![release], &mut app);
+                assert!(app.edit_details.is_none(), "no Edit details for other people's or non-editable playlists");
             }
         }
+    }
+
+    #[test]
+    fn edit_details_dialog_prefills_fields_and_saves_or_cancels_without_side_effects() {
+        use crate::bridge::{Bridge, Cmd};
+        use egui::{Event, Pos2, RawInput};
+        const URI: &str = "spotify:playlist:mine";
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.mixes.identify("synthetic-account");
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx, rx: evt_rx };
+        let page = Collection { ctx: URI.into(), name: "Road trip".into(), desc: "Old description".into(), own: true, editable: true, custom_img: true, published: true, ..Default::default() };
+        app.pages.insert(URI.into(), PageData::Ready(page.clone()));
+        app.open_edit_details(URI, &page);
+        let draft = app.edit_details.as_ref().expect("dialog draft");
+        assert_eq!((draft.name.as_str(), draft.description.as_str(), draft.published), ("Road trip", "Old description", true));
+        let mut now = 0.;
+        let mut dialog_frame = |app: &mut TonApp, events: Vec<Event>| -> (Vec<(String, Pos2)>, Vec<egui::OutputCommand>) {
+            now += 0.1;
+            let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))), events, ..Default::default() }, |_ui| app.edit_details_dialog(&ctx));
+            let mut labels = Vec::new();
+            for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+            (labels, out.platform_output.commands)
+        };
+        dialog_frame(&mut app, vec![]);
+        let (labels, _) = dialog_frame(&mut app, vec![]);
+        let visible = |l: &str| labels.iter().any(|(t, _)| t == l);
+        for want in ["Edit details", "Road trip", "Old description", "Make private", "Change photo", "Remove photo", "Save", "Cancel"] {
+            assert!(visible(want), "missing {want:?}: {labels:?}");
+        }
+        assert!(app.edit_details.is_some(), "rendering the dialog must keep the draft");
+        // An empty name disables Save and keeps the dialog open.
+        app.edit_details.as_mut().unwrap().name = "   ".into();
+        let (empty_labels, _) = dialog_frame(&mut app, vec![]);
+        let disabled_save = empty_labels.iter().find(|(t, _)| t == "Save").expect("Save button").1;
+        dialog_frame(&mut app, vec![Event::PointerMoved(disabled_save)]);
+        for pressed in [true, false] {
+            dialog_frame(&mut app, vec![Event::PointerButton { pos: disabled_save, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        dialog_frame(&mut app, vec![]);
+        assert!(app.edit_details.is_some(), "empty name must not close the dialog");
+        assert!(!rx.try_iter().any(|c| matches!(c, Cmd::Edit { .. })), "empty name must not save");
+        // Change photo and Remove photo run from the dialog and keep the draft open.
+        app.edit_details.as_mut().unwrap().name = "Unsaved draft".into();
+        let change_pos = labels.iter().find(|(t, _)| t == "Change photo").expect("Change photo button").1;
+        dialog_frame(&mut app, vec![Event::PointerMoved(change_pos)]);
+        for pressed in [true, false] {
+            dialog_frame(&mut app, vec![Event::PointerButton { pos: change_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        dialog_frame(&mut app, vec![]);
+        assert_eq!(app.edit_details.as_ref().expect("dialog stays open").name, "Unsaved draft");
+        assert!(app.notice.as_ref().is_some_and(|(m, _)| m.contains("Choose photo") && m.contains(URI)));
+        let (labels, _) = dialog_frame(&mut app, vec![]);
+        let remove_pos = labels.iter().find(|(t, _)| t == "Remove photo").expect("Remove photo button").1;
+        dialog_frame(&mut app, vec![Event::PointerMoved(remove_pos)]);
+        for pressed in [true, false] {
+            dialog_frame(&mut app, vec![Event::PointerButton { pos: remove_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        dialog_frame(&mut app, vec![]);
+        assert_eq!(app.edit_details.as_ref().expect("dialog stays open").name, "Unsaved draft");
+        assert!(app.notice.as_ref().is_some_and(|(m, _)| m.contains("Remove photo") && m.contains(URI)));
+        assert!(!rx.try_iter().any(|c| matches!(c, Cmd::Edit { .. })), "image action clicks are not details saves");
+        // Cancel discards edits and sends nothing.
+        app.edit_details.as_mut().unwrap().name = "Discarded".into();
+        let cancel_pos = labels.iter().find(|(t, _)| t == "Cancel").expect("Cancel button").1;
+        dialog_frame(&mut app, vec![Event::PointerMoved(cancel_pos)]);
+        for pressed in [true, false] {
+            dialog_frame(&mut app, vec![Event::PointerButton { pos: cancel_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        dialog_frame(&mut app, vec![]);
+        assert!(app.edit_details.is_none());
+        assert!(!rx.try_iter().any(|c| matches!(c, Cmd::Edit { .. })), "cancel must not save");
+        // Save sends only the changed fields and closes the dialog.
+        app.open_edit_details(URI, &page);
+        dialog_frame(&mut app, vec![]);
+        dialog_frame(&mut app, vec![]);
+        {
+            let draft = app.edit_details.as_mut().unwrap();
+            draft.name = "New name".into();
+            draft.description = "New description".into();
+            draft.published = false;
+        }
+        let (labels, _) = dialog_frame(&mut app, vec![]);
+        assert!(labels.iter().any(|(t, _)| t == "Make public"), "visibility toggle flips for a public playlist: {labels:?}");
+        let save_pos = labels.iter().find(|(t, _)| t == "Save").expect("Save button").1;
+        dialog_frame(&mut app, vec![Event::PointerMoved(save_pos)]);
+        for pressed in [true, false] {
+            dialog_frame(&mut app, vec![Event::PointerButton { pos: save_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+        }
+        dialog_frame(&mut app, vec![]);
+        let sent: Vec<_> = rx.try_iter().collect();
+        assert!(sent.iter().any(|c| matches!(c, Cmd::Edit { op, arg, .. } if *op == "editPlaylistDetails" && arg == &json!({"uri": URI, "name": "New name", "description": "New description", "published": false}))), "unexpected commands: {sent:?}");
+        assert!(app.edit_details.is_none(), "Save closes the dialog");
+    }
+
+    #[test]
+    fn sidebar_playlist_menu_has_no_image_actions() {
+        use crate::bridge::Bridge;
+        use egui::{Pos2, RawInput};
+        const URI: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.mixes.identify("synthetic-account");
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let (_evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx, rx: evt_rx };
+        let card = Card { uri: URI.into(), kind: "playlist".into(), name: "Synthetic sidebar".into(), own: true, editable: true, custom_img: true, ..Default::default() };
+        let mut now = 0.;
+        let mut frame = |events: Vec<egui::Event>| -> Vec<String> {
+            now += 0.1;
+            let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))), events, ..Default::default() }, |ui| app.sidebar_context_menu(ui, &card));
+            let mut labels = Vec::new();
+            for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+            labels.into_iter().map(|(t, _)| t).collect()
+        };
+        frame(vec![]);
+        let labels = frame(vec![]);
+        assert!(labels.iter().any(|l| l == "Rename") && labels.iter().any(|l| l == "Delete"), "own playlist menu: {labels:?}");
+        assert!(!labels.iter().any(|l| l == "Change image" || l == "Remove photo"), "image actions moved to the Edit details dialog: {labels:?}");
     }
 
     #[test]
