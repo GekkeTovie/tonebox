@@ -177,12 +177,6 @@ pub struct Collection {
     pub truncated: bool,
     #[serde(default)]
     pub partial: bool,
-    /// Number of songs Spotify reports for this playlist.
-    #[serde(default)]
-    pub total: u32,
-    /// The refresh response actually read the track list.
-    #[serde(default)]
-    pub tracks_refreshed: bool,
     #[serde(default)]
     pub name: String,
     #[serde(default)]
@@ -204,6 +198,9 @@ pub struct Collection {
     /// The signed-in person owns this playlist.
     #[serde(default)]
     pub own: bool,
+    /// The signed-in person may change this playlist's details, including its cover.
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -234,8 +231,8 @@ pub enum Cmd {
     MixHistory { account: String, ticket: u64 },
     Weekly { account: String, uri: String, ticket: u64 },
     Open(String),
-    /// Resync an open playlist and refresh its metadata, reading tracks only when needed.
-    PlaylistRefresh { uri: String, known_count: i64, known_truncated: bool },
+    /// Resync an open playlist and refresh its metadata and track list.
+    PlaylistRefresh(String),
     Search(String),
     /// Read suggested songs for a playlist from Spotify's playlist service.
     Recommendations { uri: String, samples: Vec<String>, artists: Vec<String> },
@@ -732,8 +729,8 @@ impl Worker {
                 let r = self.call(&call).and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Page(uri, r));
             }
-            Cmd::PlaylistRefresh { uri, known_count, known_truncated } => {
-                let call = format!("playlistRefresh({}, {}, {})", js_str(&uri), known_count, if known_truncated { "true" } else { "false" });
+            Cmd::PlaylistRefresh(uri) => {
+                let call = format!("playlistRefresh({})", js_str(&uri));
                 let r = self.call(&call)
                     .and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::PlaylistRefresh(uri, r));

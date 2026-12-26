@@ -1450,11 +1450,9 @@ impl TonApp {
         if let Route::Open(uri) = &r {
             match self.pages.get(uri) {
                 Some(PageData::Loading) => {}
-                Some(PageData::Ready(c)) if uri.starts_with("spotify:playlist:") => {
-                    // Keep the open page visible while metadata and any changed tracks are resynced.
-                    let known_count = if c.items_status.is_empty() { c.tracks.len() as i64 } else { -1 };
-                    let known_truncated = c.truncated;
-                    self.bridge.send(Cmd::PlaylistRefresh { uri: uri.clone(), known_count, known_truncated });
+                Some(PageData::Ready(_)) if uri.starts_with("spotify:playlist:") => {
+                    // Keep the open page visible while metadata and tracks are resynced.
+                    self.bridge.send(Cmd::PlaylistRefresh(uri.clone()));
                 }
                 Some(PageData::Ready(_)) => {
                     if self.mixes.revisit_due(uri) {
@@ -1503,8 +1501,8 @@ impl TonApp {
                     if c.desc != meta.desc { c.desc = meta.desc.clone(); changed = true; }
                     if c.owner != meta.owner { c.owner = meta.owner.clone(); changed = true; }
                     if c.own != meta.own { c.own = meta.own; changed = true; }
-                    if c.total != meta.total { c.total = meta.total; changed = true; }
-                    if meta.tracks_refreshed && meta.items_status.is_empty() {
+                    if c.editable != meta.editable { c.editable = meta.editable; changed = true; }
+                    if meta.items_status.is_empty() {
                         let old = crate::recommend::playlist_fingerprint(&c.tracks);
                         let new = crate::recommend::playlist_fingerprint(&meta.tracks);
                         if old != new || c.truncated != meta.truncated || c.partial != meta.partial || !c.items_status.is_empty() {
@@ -1635,6 +1633,11 @@ impl TonApp {
     /// Pick an image for one of the person's own playlists, prepare it and upload it through
     /// Spotify's own playlist endpoint. Refusals and invalid files stay a notice and change nothing.
     fn change_playlist_image(&mut self, uri: &str) {
+        #[cfg(test)]
+        if self.offline_fixture {
+            self.notify(format!("Choose photo: {uri}"));
+            return;
+        }
         if self.conn != Conn::Connected {
             self.notify("Connect to Spotify before changing a playlist image.");
             return;
