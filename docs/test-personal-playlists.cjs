@@ -159,3 +159,35 @@ test("bounded library pages, overfull response and maximum index terminate hones
  const last=await api.library(11700,"a");assert.equal(last.next,null);assert.equal(last.truncated,true);
  assert.equal((await api.library(12000,"a")).status,"changed");assert.equal(reads,2);
 });
+test("opening a playlist asks Spotify to resync before reading fresh metadata",async()=>{
+ const order=[];const p={username:"a",PlaylistAPI:{
+   resync:async u=>{order.push("resync:"+u);},
+   getMetadata:async()=>{order.push("meta");return{name:"Fresh title",description:"Fresh desc",images:[{url:"spotify:image:0102030405060708090a0b0c0d0e0f1011121314",label:"standard"}],owner:{displayName:"Jason",username:"a"}};},
+   getContents:async()=>{order.push("contents");return{items:[]};},
+ }};
+ const r=await fixture(p).playlist(uri(1),1000,true);
+ assert.deepEqual(order,["resync:"+uri(1),"meta","contents"]);assert.equal(r.name,"Fresh title");assert.equal(r.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");assert.equal(r.desc,"Fresh desc");assert.equal(r.own,true);
+});
+test("playlist metadata refresh uses resync without reading tracks",async()=>{
+ let contents=0;const order=[];const p={username:"a",PlaylistAPI:{
+   resync:async u=>{order.push("resync:"+u);},
+   getMetadata:async()=>{order.push("meta");return{name:"Fresh title",description:"Fresh desc",images:[{url:"spotify:image:0102030405060708090a0b0c0d0e0f1011121314",label:"standard"}],owner:{displayName:"Jason",username:"a"}};},
+   getContents:async()=>{contents++;return{items:[]};},
+ }};
+ const r=await fixture(p).playlistMeta(uri(1));
+ assert.deepEqual(order,["resync:"+uri(1),"meta"]);assert.equal(contents,0);assert.equal(r.name,"Fresh title");assert.equal(r.img,"https://i.scdn.co/image/0102030405060708090a0b0c0d0e0f1011121314");assert.equal(r.own,true);
+});
+test("playlist metadata refresh falls back on ordinary resync errors and respects rate limits",async()=>{
+ let metas=0;const fallback=fixture({username:"a",PlaylistAPI:{
+   resync:async()=>{throw{status:500};},
+   getMetadata:async()=>{metas++;return{name:"Still readable",images:[]};},
+ }});
+ const r=await fallback.playlistMeta(uri(1));assert.equal(r.name,"Still readable");assert.equal(metas,1);
+ let resyncs=0;const limited=fixture({username:"b",PlaylistAPI:{
+   resync:async()=>{resyncs++;throw{status:429,headers:{"retry-after":"180"}};},
+   getMetadata:async()=>{metas++;return{name:"Must not be read"};},
+ }});
+ await assert.rejects(limited.playlistMeta(uri(1)),/wait 180 seconds before refreshing/);
+ await assert.rejects(limited.playlistMeta(uri(1)),/wait 180 seconds before refreshing/);
+ assert.equal(resyncs,1);assert.equal(metas,1);
+});

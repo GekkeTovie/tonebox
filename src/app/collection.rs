@@ -830,6 +830,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn opening_a_playlist_resyncs_metadata_without_reloading_tracks() {
+        use crate::bridge::{Bridge, Cmd, Collection, Evt};
+        let ctx = egui::Context::default();
+        let mut app = TonApp::test_app(&ctx);
+        app.mixes.account = "A".into();
+        let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+        let (evt_tx, evt_rx) = std::sync::mpsc::channel();
+        app.bridge = Bridge { tx: cmd_tx, rx: evt_rx };
+        let uri = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        app.pages.insert(uri.into(), PageData::Ready(Collection {
+            ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
+            img: "https://old.example/cover.jpg".into(),
+            tracks: vec![Track { uri: "spotify:track:one".into(), name: "One".into(), ..Default::default() }],
+            ..Default::default()
+        }));
+        app.go_now(Route::Open(uri.into()));
+        app.go_now(Route::Open(uri.into()));
+        let cmds = cmd_rx.try_iter().collect::<Vec<_>>();
+        assert_eq!(cmds.len(), 2);
+        assert!(cmds.iter().all(|c| matches!(c, Cmd::PlaylistMeta(u) if u == uri)));
+        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.tracks.len() == 1));
+        evt_tx.send(Evt::PlaylistMeta(uri.into(), Ok(Collection {
+            ctx: uri.into(), source_account: "A".into(), name: "Old title".into(),
+            img: "https://new.example/cover.jpg".into(), ..Default::default()
+        }))).unwrap();
+        app.pump(&ctx);
+        match app.pages.get(uri) {
+            Some(PageData::Ready(c)) => {
+                assert_eq!(c.img, "https://new.example/cover.jpg");
+                assert_eq!(c.tracks.len(), 1);
+            }
+            _ => panic!("page must stay open while its metadata refreshes"),
+        }
+        assert!(!cmd_rx.try_iter().any(|c| matches!(c, Cmd::Open(_) | Cmd::Recommendations { .. })));
+        // A stale or failed refresh must not replace the open page.
+        app.apply_playlist_meta(uri, Ok(Collection { source_account: "B".into(), img: "https://wrong.example/cover.jpg".into(), ..Default::default() }));
+        app.apply_playlist_meta(uri, Err("offline".into()));
+        assert!(matches!(app.pages.get(uri), Some(PageData::Ready(c)) if c.img == "https://new.example/cover.jpg" && c.tracks.len() == 1));
+    }
+
+    #[test]
     fn an_own_playlist_has_no_remove_action() {
         // Own playlist in Your Library: quiet Saved status, no click action at all.
         assert_eq!(collection_save_action(true, true), None);

@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
 const HELPER: &str = include_str!("bridge.js");
-pub const HELPER_VERSION: u32 = 23;
+pub const HELPER_VERSION: u32 = 24;
 pub const DEFAULT_PORT: u16 = 9222;
 /// The player is read when something is due, not on a fast timer: right after a command, just
 /// after the playing track (or ad) should end, and otherwise every STATE_IDLE_MS (to catch changes
@@ -228,6 +228,8 @@ pub enum Cmd {
     MixHistory { account: String, ticket: u64 },
     Weekly { account: String, uri: String, ticket: u64 },
     Open(String),
+    /// Refresh a playlist page's header after PlaylistAPI.resync, without reading its tracks.
+    PlaylistMeta(String),
     Search(String),
     /// Read suggested songs for a playlist from Spotify's playlist service.
     Recommendations { uri: String, samples: Vec<String>, artists: Vec<String> },
@@ -329,6 +331,7 @@ pub enum Evt {
     /// Spotify refused a library save (true) or remove for this URI; the window rolls back.
     LibraryEditFailed(bool, String),
     Page(String, Result<Collection, String>),
+    PlaylistMeta(String, Result<Collection, String>),
     Weekly(String, String, u64, Result<Collection, String>),
     Search(String, Result<SearchResult, String>),
     /// Suggested songs for a playlist: the raw candidates from the engine, to be ranked by
@@ -718,10 +721,15 @@ impl Worker {
                 } else if uri.starts_with("spotify:artist:") {
                     format!("artist({})", js_str(&uri))
                 } else {
-                    format!("playlist({})", js_str(&uri))
+                    format!("playlist({}, 1000, true)", js_str(&uri))
                 };
                 let r = self.call(&call).and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
                 self.emit(Evt::Page(uri, r));
+            }
+            Cmd::PlaylistMeta(uri) => {
+                let r = self.call(&format!("playlistMeta({})", js_str(&uri)))
+                    .and_then(|v| serde_json::from_value::<Collection>(v).map_err(|e| e.to_string()));
+                self.emit(Evt::PlaylistMeta(uri, r));
             }
             Cmd::Search(q) => {
                 let r = self.call(&format!("search({})", js_str(&q))).and_then(|v| serde_json::from_value::<SearchResult>(v).map_err(|e| e.to_string()));
