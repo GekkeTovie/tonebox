@@ -249,7 +249,7 @@ impl TonApp {
         }
     }
 
-    /// The playlist dialogs (new, rename, delete), drawn over the window.
+    /// The playlist dialogs (new, delete), drawn over the window.
     pub(super) fn playlist_dialog(&mut self, ctx: &egui::Context) {
         let text = self.c("text");
         let sub = self.c("subtext");
@@ -304,50 +304,6 @@ impl TonApp {
             } else if !cancel && !modal.should_close() {
                 // Still typing: keep the draft for the next frame.
                 self.new_playlist = Some((typed, uris));
-            }
-        }
-
-        if let Some((uri, draft)) = self.rename_playlist.take() {
-            let mut typed = draft;
-            let mut save = false;
-            let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
-            let modal = egui::Modal::new(egui::Id::unique("tonebox-rename"))
-                .frame(Frame::new().fill(card).corner_radius(self.card_radius()).inner_margin(Margin::same(24)))
-                .show(ctx, |ui| {
-                    ui.set_width(380.0);
-                    ui.label(egui::RichText::new("Rename playlist").font(bold(20.0)).color(text));
-                    ui.add_space(12.0);
-                    let r = ui.add(egui::TextEdit::singleline(&mut typed).font(regular(15.0)).desired_width(ui.available_width()));
-                    if !r.has_focus() {
-                        r.request_focus();
-                    }
-                    if r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        save = true;
-                    }
-                    ui.add_space(20.0);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.spacing_mut().item_spacing.x = 12.0;
-                        let main = egui::Button::new(egui::RichText::new("Save").font(bold(14.0)).color(on(accent))).fill(accent).corner_radius(16).min_size(vec2(0.0, 32.0));
-                        if ui.add_enabled(!typed.trim().is_empty(), main).clicked() {
-                            save = true;
-                        }
-                        if ui.add(egui::Button::new(egui::RichText::new("Cancel").font(bold(14.0)).color(text)).frame(false).min_size(vec2(0.0, 32.0))).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-            if save {
-                let name = typed.trim().to_string();
-                if !name.is_empty() {
-                    let done = format!("Renamed to {name}");
-                    let reload = uri.clone();
-                    self.edit("renamePlaylist", json!({"uri": uri, "name": name}), done, &[reload.as_str()]);
-                } else {
-                    self.rename_playlist = Some((uri, typed));
-                }
-            } else if !cancel && !modal.should_close() {
-                // Still typing: keep the draft for the next frame.
-                self.rename_playlist = Some((uri, typed));
             }
         }
 

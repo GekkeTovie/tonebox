@@ -141,10 +141,6 @@ impl TonApp {
                 self.open_edit_details_from_card(uri, c);
                 ui.close();
             }
-            if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
-                self.rename_playlist = Some((uri.clone(), c.name.clone()));
-                ui.close();
-            }
             if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
                 self.delete_playlist = Some((uri.clone(), c.name.clone()));
                 ui.close();

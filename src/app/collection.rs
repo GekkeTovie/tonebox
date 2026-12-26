@@ -44,10 +44,6 @@ impl TonApp {
                     self.open_edit_details_from_page(uri);
                     ui.close();
                 }
-                if menu_action(ui, Icon::Edit, "Rename", None, true).clicked() {
-                    self.rename_playlist = Some((uri.into(), name.into()));
-                    ui.close();
-                }
                 if menu_action(ui, Icon::Trash, "Delete", None, true).clicked() {
                     self.delete_playlist = Some((uri.into(), name.into()));
                     ui.close();
@@ -131,7 +127,7 @@ impl TonApp {
         }
         let liked = uri == "spotify:collection:tracks";
         // Ownership must survive the playlist leaving Your Library: the page menu still needs
-        // Rename and Delete, and saving it again must add an own playlist back as one.
+        // Edit details and Delete, and saving it again must add an own playlist back as one.
         let own_playlist = uri.starts_with("spotify:playlist:")
             && (data.own || self.library.iter().any(|c| c.uri == data.ctx && c.own));
         let avg = data.img.split('|').next().and_then(|u| self.images.get(u)).map(|(_, c)| c);
@@ -1202,7 +1198,8 @@ mod tests {
             for s in ["Pin in Your Library","Open playlist on Spotify","Copy link","Make a duplicate"] {
                 assert!(visible(&menu,s), "entry={secondary}, missing {s}: {menu:?}");
             }
-            assert_eq!(visible(&menu,"Rename"),own); assert_eq!(visible(&menu,"Delete"),own);
+            assert!(!visible(&menu,"Rename"), "Rename lives in the Edit details dialog");
+            assert_eq!(visible(&menu,"Delete"),own);
             assert_eq!(visible(&menu,"Edit details"), own && editable, "Edit details only for own editable playlists");
             assert!(!visible(&menu,"Change image") && !visible(&menu,"Remove photo"), "image actions live in the Edit details dialog");
             let pin = pos(&menu, "Pin in Your Library");
@@ -1406,8 +1403,33 @@ mod tests {
             frame(vec![]);
             let labels = frame(vec![]);
             assert_eq!(labels.iter().any(|l| l == "Edit details"), own && editable, "own={own} editable={editable}: {labels:?}");
-            assert_eq!(labels.iter().any(|l| l == "Rename"), own, "own playlist menu: {labels:?}");
+            assert!(!labels.iter().any(|l| l == "Rename"), "Rename lives in the Edit details dialog: {labels:?}");
+            assert_eq!(labels.iter().any(|l| l == "Delete"), own, "own playlist menu: {labels:?}");
             assert!(!labels.iter().any(|l| l == "Change image" || l == "Remove photo"), "image actions moved to the Edit details dialog: {labels:?}");
+        }
+    }
+
+    #[test]
+    fn card_menu_replaces_rename_with_edit_details_for_own_editable_playlists() {
+        use egui::{Pos2, RawInput};
+        const URI: &str = "spotify:playlist:aaaaaaaaaaaaaaaaaaaaaa";
+        for (own, editable) in [(true, true), (true, false), (false, false)] {
+            let ctx = egui::Context::default();
+            let mut app = TonApp::test_app(&ctx);
+            let card = Card { uri: URI.into(), kind: "playlist".into(), name: "Card playlist".into(), own, editable, ..Default::default() };
+            let mut now = 0.;
+            let mut frame = |events: Vec<egui::Event>| -> Vec<String> {
+                now += 0.1;
+                let out = ctx.run_ui(RawInput { time: Some(now), screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1120., 800.))), events, ..Default::default() }, |ui| app.card_menu(ui, &card));
+                let mut labels = Vec::new();
+                for clipped in &out.shapes { collect_text_pos(&clipped.shape, &mut labels); }
+                labels.into_iter().map(|(t, _)| t).collect()
+            };
+            frame(vec![]);
+            let labels = frame(vec![]);
+            assert!(!labels.iter().any(|l| l == "Rename"), "Rename lives in the Edit details dialog: {labels:?}");
+            assert_eq!(labels.iter().any(|l| l == "Edit details"), own && editable, "own={own} editable={editable}: {labels:?}");
+            assert!(labels.iter().any(|l| l == "Make a duplicate") && labels.iter().any(|l| l == "Delete") == own, "other playlist menu items stay: {labels:?}");
         }
     }
 
