@@ -51,6 +51,7 @@
 <a id="highlights"></a>
 ## ✨ Highlights
 
+- **Your real playlists, one list (`v0.2.1+`)** — on startup Tonebox reads your real library rows from the signed-in Spotify client, opens existing playlists directly and shows Discover Weekly, local pins and playlist links in the same sidebar. Pins and links stay on this device for the identified account, and Spotify remains the authority for access and playback.
 - **One Spotify-style top bar (`v0.1.38+`)** — the title bar and toolbar are now one 64 px panel. The Tonebox logo scales with the bar height (28 px in that 64 px bar), back/forward sit next to it, Home and the round search field stay centered on the window axis, and the controls live on the right. Below 900 px window width the report icon steps aside so Home + Search keep their room.
 - **Small enough to forget it's there** — about **14 MB RAM** and a few percent of one core for Tonebox itself. The hidden Spotify engine is kept trimmed around **32–37 MB**. Spotify still uses more RAM to show a single album cover.
 - **Looks that come from somewhere** — built-in themes plus reviewed **Marketplace theme ports** with native layouts, not a remote web page in a trench coat. 114 original colour schemes, 23 local Marketplace matches, and your own `custom.css` on top of all of it.
@@ -89,10 +90,11 @@ All screenshots come from the release build in an isolated profile, with the eng
 | **Library & pages** | Your library on the left; Home, Search, playlists, albums, artists, Liked Songs, queue and track tables in the main view. Right panel shows Now Playing or the queue. |
 | **Queue** | Drag to reorder rows, clear the queue, jump to what is playing and open the song menu. |
 | **[Made For You in Your Library](docs/personal-playlists.md)** | Discover Weekly, the official Spotify mixes hub and user-linked playlists in the ordinary sidebar. Sort, search, pin or unpin locally by account; if Spotify withholds tracks, open the real playlist on Spotify. |
-| **Playlists & recommendations** | Sort, filter, rename, duplicate and manage playlists. A **Recommended for this playlist** section explains each suggestion and offers **Add to queue** / **Add to playlist**. |
+| **Playlists & recommendations** | Sort, filter, rename, duplicate and manage playlists. **Open on Spotify** and **Pin/Unpin** live in a playlist's right-click or More menu. A **Recommended for this playlist** section explains each suggestion and offers **Add to queue** / **Add to playlist**. |
+| **Context menus** | Right-click any track, album, artist or playlist for a native theme-aware menu with small icons. **Alt+P** pins or unpins, **Alt+O** opens the playlist on Spotify and **Alt+C** copies its link where those actions appear. |
 | **Lyrics** | Reads lyrics from Spotify's own service when a lyrics extension or Premium makes them available; a pop-out lyrics window keeps them on screen. |
 | **Equaliser & Spotify settings** | Six-band equaliser with presets and your own presets, plus stream quality, volume normalisation, crossfade and autoplay. On the free plan Spotify's ads stay untouched — Tonebox never skips, mutes or hides them. |
-| **Extra tools** | Sleep timer and song reminder, A–B loop, always-on-top mini player, full-screen Now Playing, listening stats and a themeable Customize page for CSS/JS. |
+| **Extra tools** | Sleep timer and song reminder, A–B loop, always-on-top mini player, full-screen Now Playing, listening stats and a themeable Customize page for CSS/JS. The Customize page saves and loads named custom CSS stylesheets, and colour emoji are drawn from the system emoji font. |
 | **Discord Rich Presence** | Optional **Share on Discord** card with the real track, artists, album, cover, progress and public buttons. Off by default; see [docs/discord-rich-presence.md](docs/discord-rich-presence.md). |
 | **Extensions page** | Groups known Spicetify extensions by what they need, shows whether the file is really there, and installs, updates, switches or removes them. Tonebox installs only the extension you press **Install** on yourself. |
 | **Reporter** | The bug icon opens **Send Logs & Report Issue**: runtime log, settings, Spicetify config and Windows crash events, with private data redacted, in one GitHub issue. **Inspect Logs** and **Open log file** sit next to it. |
@@ -163,7 +165,7 @@ Tonebox checks `GekkeTovie/tonebox` Releases on startup (at most every six hours
 3. The setup runs silently with `--silent --launch`, closes the old Tonebox once the new copy is ready and reopens it with your settings, themes and scripts intact.
 4. After an update Tonebox refreshes Spicetify only when its patch is stale or broken; otherwise the player starts straight away.
 
-Release assets are the Windows installer plus its checksum file. Linux builds from the tagged source with `install-linux.sh`. The latest notes are in [v0.2.0](https://github.com/GekkeTovie/tonebox/releases/tag/v0.2.0) and [docs/release-0.2.0.md](docs/release-0.2.0.md). Release notes are in English and detailed enough that the updater itself can show them.
+Release assets are the Windows installer plus its checksum file. Linux builds from the tagged source with `install-linux.sh`. The latest notes are in [v0.2.1](https://github.com/GekkeTovie/tonebox/releases/tag/v0.2.1) and [docs/release-0.2.1.md](docs/release-0.2.1.md). Release notes are in English and detailed enough that the updater itself can show them.
 
 ---
 
@@ -289,7 +291,7 @@ On Linux, `cargo build --release` produces `target/release/tonebox`; `install-li
 ## Contributors
 
 - **GekkeTovie** ([@GekkeTovie](https://github.com/GekkeTovie)) — creator and maintainer of Tonebox.
-- **Dolfijn004** ([@Dolfijn004](https://github.com/Dolfijn004)) — the single Spotify-style top bar and the logo that scales with the bar height.
+- **Dolfijn004** ([@Dolfijn004](https://github.com/Dolfijn004)) — the single Spotify-style top bar, the logo that scales with the bar height, colour emoji and named custom CSS stylesheets.
 
 <a id="license"></a>
 ## License
