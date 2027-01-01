@@ -717,6 +717,7 @@ impl Worker {
             }
             Cmd::Lyrics => {
                 let r = self.call("lyrics()").and_then(|v| serde_json::from_value::<crate::lyrics::Lyrics>(v).map_err(|e| e.to_string()));
+                let r = r.map(|mut l| { l.normalize_note_lines(); l });
                 self.emit(Evt::Lyrics(r));
             }
             Cmd::PresenceWatch(on, portrait) => {

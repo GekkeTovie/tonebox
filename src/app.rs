@@ -2280,6 +2280,11 @@ impl TonApp {
                 }
             }
             Evt::Info(i) => g.see(&i.user),
+            Evt::Lyrics(Ok(l)) => {
+                for line in &l.lines {
+                    g.see(&line.words);
+                }
+            }
             Evt::Notice(n) => g.see(n),
             _ => {}
         }

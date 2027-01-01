@@ -114,6 +114,19 @@ impl Lyrics {
         self.lines.get(i).map(|l| l.ms)
     }
 
+    /// A line that is only a music-note emoji becomes the plain note `♪`, so the lyrics font
+    /// fallback draws it in the same colour and style as the words around it.
+    pub fn normalize_note_lines(&mut self) {
+        for line in &mut self.lines {
+            let mut chars = line.words.chars().filter(|c| !c.is_whitespace() && !matches!(c, '\u{FE0E}' | '\u{FE0F}'));
+            if let Some(c) = chars.next() {
+                if chars.next().is_none() && matches!(c, '🎵' | '🎶') {
+                    line.words = "♪".into();
+                }
+            }
+        }
+    }
+
     /// The lyrics as plain text, one line per line.
     #[cfg(test)]
     pub fn text(&self) -> String {
@@ -320,6 +333,18 @@ mod tests {
         assert!(!Lyrics::default().timed(), "an empty answer has nothing to light");
         // A timed answer that says so but has no lines is not timed either.
         assert!(!Lyrics { sync: "LINE_SYNCED".into(), ..Default::default() }.timed());
+    }
+
+    #[test]
+    fn a_note_only_line_becomes_the_plain_note() {
+        let mut l = Lyrics { lines: vec![
+            Line { words: "🎵".into(), ..Default::default() },
+            Line { words: " 🎶\u{FE0F} ".into(), ..Default::default() },
+            Line { words: "♪".into(), ..Default::default() },
+            Line { words: "I fall asleep 🎵".into(), ..Default::default() },
+        ], ..Default::default() };
+        l.normalize_note_lines();
+        assert_eq!(l.text(), "♪\n♪\n♪\nI fall asleep 🎵");
     }
 
     #[test]
